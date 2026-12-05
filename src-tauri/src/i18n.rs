@@ -11,7 +11,7 @@ use std::sync::RwLock;
 use serde_json::{Map, Value};
 
 /// The site's languages, in its order.
-pub const CODES: [&str; 13] = ["en", "es", "pt", "de", "fr", "it", "pl", "tr", "uk", "ru", "id", "ko", "zh"];
+pub const CODES: [&str; 14] = ["en", "es", "pt", "de", "fr", "it", "pl", "tr", "uk", "be", "ru", "id", "ko", "zh"];
 const FALLBACK: &str = "en";
 
 fn source(code: &str) -> &'static str {
@@ -25,6 +25,7 @@ fn source(code: &str) -> &'static str {
         "pl" => include_str!("../../i18n/pl.json"),
         "tr" => include_str!("../../i18n/tr.json"),
         "uk" => include_str!("../../i18n/uk.json"),
+        "be" => include_str!("../../i18n/be.json"),
         "ru" => include_str!("../../i18n/ru.json"),
         "id" => include_str!("../../i18n/id.json"),
         "ko" => include_str!("../../i18n/ko.json"),

@@ -33,7 +33,7 @@
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["English", "Spanish", "PortugueseBR", "German", "French", "Italian", "Polish", "Turkish", "Ukrainian", "Russian", "Indonesian", "Korean", "SimpChinese"],
+        "languages": ["English", "Spanish", "PortugueseBR", "German", "French", "Italian", "Polish", "Turkish", "Ukrainian", "Belarusian", "Russian", "Indonesian", "Korean", "SimpChinese"],
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico"
       }

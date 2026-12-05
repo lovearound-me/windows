@@ -1,12 +1,12 @@
 # App translations
 
-One dictionary per language, in the site's 13 languages: en es pt de fr it pl tr uk ru id ko zh.
+One dictionary per language, in the site's 14 languages: en es pt de fr it pl tr uk be ru id ko zh.
 
 - The key is the Russian text in the code: `tr("Пауза до {time}", …)`.
   `ru.json` holds only the plural forms, every other language holds every key.
 - `{name}` placeholders are kept as is.
 - A plural key (`trn("{n} человек", n)`) maps to CLDR forms:
-  ru/uk/pl `one few many`, id/ko/zh `other`, the rest `one other`.
+  ru/uk/be/pl `one few many`, id/ko/zh `other`, the rest `one other`.
 - Missing text falls back to English, then to the Russian key.
 - The language is the one picked in Settings → Account → Language, else the
   system's first language the app has, else English.

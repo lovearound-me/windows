@@ -16,9 +16,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.join(ROOT, "i18n")
-LANGS = ["en", "es", "pt", "de", "fr", "it", "pl", "tr", "uk", "ru", "id", "ko", "zh"]
+LANGS = ["en", "es", "pt", "de", "fr", "it", "pl", "tr", "uk", "be", "ru", "id", "ko", "zh"]
 CATEGORIES = {
-    "ru": {"one", "few", "many"}, "uk": {"one", "few", "many"}, "pl": {"one", "few", "many"},
+    "ru": {"one", "few", "many"}, "uk": {"one", "few", "many"}, "be": {"one", "few", "many"}, "pl": {"one", "few", "many"},
     "id": {"other"}, "ko": {"other"}, "zh": {"other"},
 }
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
