@@ -153,7 +153,9 @@ function CloseCircles({ model }) {
   const addHelp = model.contacts.length === 0 ? tr('Добавить по ссылке') : tr('Добавить кружок');
 
   // Settings → "Кружки в меню": bare circles (a name under them on hover), or
-  // each with its name under it.
+  // each with its name under it. Then there is no caption: the names say who,
+  // the tooltips say the rest, and a line that came and went on hover made the
+  // whole popover jump. Only the hint to add circles stays.
   const named = model.settings.circleNames;
   const cell = (circle, name, style) => (named
     ? html`<div class="cell">${circle}<span class="nm ellipsis" style=${style}>${name}</span></div>`
@@ -174,7 +176,7 @@ function CloseCircles({ model }) {
       })}
       ${cell(html`<button class="circle add" title=${addHelp} aria-label=${addHelp} onClick=${add}><${Icon} name="plus" /></button>`, '')}
     </div>
-    ${!named || model.sent != null || hovered === ANYONE
+    ${!named || (close.length === 0 && model.contacts.length > 0)
       ? html`<div class="circles-caption ellipsis">${caption(model, close, hovered, now)}</div>` : null}
   </div>`;
 }
