@@ -174,7 +174,7 @@ const kindName = (d) => tr(kindInfo(d.kind).name);
 function RowStatus({ d, ownId }) {
   const line = statusLine(d, { hhmm, ago, ownId });
   return html`<span class=${'note' + (line.danger ? ' danger' : '')}>${kindName(d)} · ${line.ok
-    ? html`<span class="ok">● ${said(line)}</span>` : said(line)}</span>`;
+    ? html`<span class="ok">${d.id === ownId ? '' : '● '}${said(line)}</span>` : said(line)}</span>`;
 }
 
 /// The line under a card's name.
