@@ -63,6 +63,10 @@ function Main({ model }) {
       <button class="link" style="font-size: 12.5px; font-weight: 600" onClick=${() => invoke('resume')}>${tr('Снять')}</button>
     <//>`}
 
+    ${model.settings.receiveHere && !model.launchAtLogin && html`<${Banner} icon="power" text=${tr('Love Around не запускается при входе: после перезагрузки сердечки не придут, пока его не откроешь.')}>
+      <button class="link" style="font-size: 12.5px; font-weight: 600" onClick=${() => invoke('set_setting', { key: 'launchAtLogin', value: true })}>${tr('Включить')}</button>
+    <//>`}
+
     <${CloseCircles} model=${model} />
 
     ${model.contacts.length === 0

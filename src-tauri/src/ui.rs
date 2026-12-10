@@ -59,6 +59,9 @@ pub fn show_popover(app: &AppHandle, rect: Option<(i32, i32, u32, u32)>) {
     if rect.is_some() {
         *TRAY_RECT.lock().unwrap() = rect;
     }
+    if let Some(model) = app.try_state::<Arc<Model>>() {
+        model.read_launch_at_login();
+    }
     let Some(window) = popover(app) else { return };
     place(&window);
     let _ = window.show();

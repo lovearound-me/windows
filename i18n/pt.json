@@ -1,5 +1,6 @@
 {
   "+ Подключить свою плату": "+ Conectar sua própria placa",
+  "Love Around не запускается при входе: после перезагрузки сердечки не придут, пока его не откроешь.": "O Love Around não abre ao iniciar a sessão: depois de reiniciar, os corações só chegam quando você abri-lo.",
   "Love ID: {name}": "Love ID: {name}",
   "Windows не дал поменять автозапуск": "O Windows não deixou mudar a inicialização automática",
   "{name} не увидит ни имя, ни цвет. Кружки можно переставлять перетаскиванием.": "{name} não vai ver o nome nem a cor. Você pode reorganizar os círculos arrastando.",

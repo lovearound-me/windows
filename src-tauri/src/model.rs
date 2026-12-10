@@ -863,6 +863,14 @@ impl Model {
         });
     }
 
+    /// Autostart can also be switched off outside the app (Task Manager, Settings).
+    pub fn read_launch_at_login(&self) {
+        let on = self.app.autolaunch().is_enabled().unwrap_or(false);
+        if self.read(|s| s.launch_at_login) != on {
+            self.update(|s| s.launch_at_login = on);
+        }
+    }
+
     /// Shown at once; with a device, saved on it behind, and put back if that fails.
     pub fn set_accept_anyone(self: &Arc<Self>, on: bool) {
         let (before, anyone) = self.update(|s| {
