@@ -4,19 +4,21 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 use tokio::time::{interval_at, sleep, sleep_until, Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::auth::Auth;
-use crate::config;
+use crate::{config, own_device};
 
 pub enum Cmd {
     Start,
     Stop,
     /// After sleep or a network change the old socket is likely dead.
     Restart,
-    /// Take signals to anyone too; reconnects with the new choice.
+    /// Take signals to anyone too: a plain socket reconnects with the new
+    /// choice; a device's socket has the device's own.
     Anyone(bool),
 }
 
@@ -28,6 +30,12 @@ pub enum Event {
     Sync,
     Signal,
     AuthLost,
+    /// Before each connect: this PC's device id, made first if there is none
+    /// yet; None for a plain socket.
+    Device(oneshot::Sender<Option<String>>),
+    /// The handshake refused this device id (400): it is no computer of the
+    /// account any more. The next connect makes the device again.
+    DeviceGone(String),
 }
 
 /// How a socket's life ended.
@@ -98,6 +106,16 @@ async fn socket(
     events: &UnboundedSender<Event>,
     cmds: &mut UnboundedReceiver<Cmd>,
 ) -> End {
+    // This PC's device, made first if need be (the model answers; meanwhile a
+    // command may come).
+    let (ask, answer) = oneshot::channel();
+    if events.send(Event::Device(ask)).is_err() {
+        return End::Stopped;
+    }
+    let device = tokio::select! {
+        id = answer => id.ok().flatten(),
+        cmd = cmds.recv() => return command(cmd, anyone),
+    };
     let token = match auth.token(*refresh).await {
         Ok(token) => {
             *refresh = false;
@@ -106,10 +124,11 @@ async fn socket(
         Err(e) if e.ends_session() => return End::AuthLost,
         Err(_) => return End::Failed,
     };
-    let mut url = format!("{}/v1/stream", config::API_BASE.replacen("https://", "wss://", 1));
-    if !*anyone {
-        url.push_str("?anyone=false");
-    }
+    let url = format!(
+        "{}/v1/stream{}",
+        config::API_BASE.replacen("https://", "wss://", 1),
+        own_device::stream_query(device.as_deref(), *anyone)
+    );
     let Ok(mut req) = url.into_client_request() else { return End::Failed };
     let headers = req.headers_mut();
     if let Ok(v) = format!("Bearer {token}").parse() {
@@ -124,8 +143,14 @@ async fn socket(
         result = connect => match result {
             Ok(Ok((ws, _))) => ws,
             Ok(Err(tungstenite::Error::Http(resp))) => {
-                if resp.status().as_u16() == 401 {
-                    *refresh = true;
+                match (resp.status().as_u16(), device.as_ref()) {
+                    (401, _) => *refresh = true,
+                    // The sign-in is good: only the id is wrong (removed from
+                    // another app). After the usual wait it is made again.
+                    (400, Some(id)) => {
+                        let _ = events.send(Event::DeviceGone(id.clone()));
+                    }
+                    _ => {}
                 }
                 return End::Failed;
             }
@@ -160,6 +185,12 @@ async fn socket(
             }
             _ = sleep_until(deadline), if pong_due.is_some() => return End::Failed,
             cmd = cmds.recv() => {
+                // The device's own setting decides; the server closes its socket
+                // when that changes.
+                if let (Some(Cmd::Anyone(a)), Some(_)) = (&cmd, &device) {
+                    *anyone = *a;
+                    continue;
+                }
                 let end = command(cmd, anyone);
                 let _ = ws.close(None).await;
                 return end;

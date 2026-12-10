@@ -176,6 +176,8 @@
   "Скопировать свой Love ID": "Love ID’ni kopyala",
   "Скопировать ссылку": "Bağlantıyı kopyala",
   "Скопировать токен": "Belirteci kopyala",
+  "Слишком много попыток, попробуй через минуту": "Çok fazla deneme, bir dakika sonra tekrar dene",
+  "Слишком много попыток, попробуй через несколько минут": "Çok fazla deneme, birkaç dakika sonra tekrar dene",
   "Слишком много попыток, попробуй через час": "Çok fazla deneme, bir saat sonra tekrar dene",
   "Слишком много попыток, попробуй чуть позже": "Çok fazla deneme, birazdan tekrar dene",
   "Смайликов за раз": "Bir seferde emoji",
@@ -246,5 +248,6 @@
   "сердечки приходят уведомлением": "kalpler bildirim olarak gelir",
   "только свет": "yalnızca ışık",
   "только что": "az önce",
-  "через телефон": "telefon üzerinden"
+  "через телефон": "telefon üzerinden",
+  "это устройство": "bu cihaz"
 }

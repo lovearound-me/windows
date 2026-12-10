@@ -176,6 +176,8 @@
   "Скопировать свой Love ID": "Copier ton Love ID",
   "Скопировать ссылку": "Copier le lien",
   "Скопировать токен": "Copier le jeton",
+  "Слишком много попыток, попробуй через минуту": "Trop de tentatives, réessaie dans une minute",
+  "Слишком много попыток, попробуй через несколько минут": "Trop de tentatives, réessaie dans quelques minutes",
   "Слишком много попыток, попробуй через час": "Trop de tentatives, réessaie dans une heure",
   "Слишком много попыток, попробуй чуть позже": "Trop de tentatives, réessaie un peu plus tard",
   "Смайликов за раз": "Emojis à la fois",
@@ -246,5 +248,6 @@
   "сердечки приходят уведомлением": "les cœurs arrivent en notification",
   "только свет": "lumière seule",
   "только что": "à l’instant",
-  "через телефон": "via le téléphone"
+  "через телефон": "via le téléphone",
+  "это устройство": "cet appareil"
 }

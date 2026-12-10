@@ -7,8 +7,10 @@ mod api;
 mod auth;
 mod config;
 mod error;
+mod limits;
 mod model;
 mod overlay;
+mod own_device;
 mod presenting;
 mod settings;
 mod signin_box;
@@ -75,7 +77,7 @@ async fn open_sign_in_methods(model: M<'_>) -> Answer {
 
 #[tauri::command]
 async fn sign_out(model: M<'_>) -> Answer {
-    model.sign_out();
+    model.sign_out_here().await;
     Ok(())
 }
 
@@ -169,14 +171,14 @@ async fn resume(model: M<'_>) -> Answer {
 
 #[tauri::command]
 async fn devices(model: M<'_>) -> Answer<Vec<api::Device>> {
-    model.api.devices().await.map_err(|e| e.message())
+    model.devices().await.map_err(|e| e.message())
 }
 
 #[tauri::command]
 async fn add_device(model: M<'_>, name: String, capabilities: Vec<String>) -> Answer<api::Device> {
     let (device, token) = model.api.add_device(name.trim(), &capabilities).await.map_err(|e| match e {
         Error::Status(409, _) => tr!("Устройств уже много, отключи лишние"),
-        Error::SignedOut => e.message(),
+        Error::SignedOut | Error::TooMany(_) => e.message(),
         _ => tr!("Не получилось, попробуй ещё раз"),
     })?;
     model.update(|s| s.created_device = Some((device.name.clone(), token)));
@@ -185,17 +187,14 @@ async fn add_device(model: M<'_>, name: String, capabilities: Vec<String>) -> An
 
 #[tauri::command]
 async fn change_device(model: M<'_>, id: String, change: serde_json::Value) -> Answer<api::Device> {
-    model.api.change_device(&id, change).await.map_err(|e| match e {
-        Error::Status(429, _) | Error::SignedOut | Error::Network => e.message(),
-        _ => tr!("Не получилось сохранить"),
-    })
+    model.change_device(&id, change).await.map_err(|e| model::save_problem(&e))
 }
 
 /// A board's new token, shown once like a new board's.
 #[tauri::command]
 async fn new_device_token(model: M<'_>, id: String, name: String) -> Answer {
     let token = model.api.new_device_token(&id).await.map_err(|e| match e {
-        Error::SignedOut | Error::Network => e.message(),
+        Error::SignedOut | Error::Network | Error::TooMany(_) => e.message(),
         _ => tr!("Не получилось, попробуй ещё раз"),
     })?;
     model.update(|s| s.created_device = Some((name, token)));

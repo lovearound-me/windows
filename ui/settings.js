@@ -171,22 +171,23 @@ const hhmm = (date) => date.toLocaleTimeString(LANG, { hour: '2-digit', minute: 
 const said = (line) => tr(line.key, line.args);
 const kindName = (d) => tr(kindInfo(d.kind).name);
 
-function RowStatus({ d }) {
-  const line = statusLine(d, { hhmm, ago });
+function RowStatus({ d, ownId }) {
+  const line = statusLine(d, { hhmm, ago, ownId });
   return html`<span class=${'note' + (line.danger ? ' danger' : '')}>${kindName(d)} · ${line.ok
     ? html`<span class="ok">● ${said(line)}</span>` : said(line)}</span>`;
 }
 
 /// The line under a card's name.
-function cardStatus(d) {
+function cardStatus(d, ownId) {
   if (isTelegram(d)) return tr('Чат с ботом Love Around');
   if (isPhone(d)) return d.last_seen_at ? kindName(d) + ' · ' + tr('приложение открывали {ago}', { ago: ago(d.last_seen_at) }) : kindName(d);
   if (isWatch(d)) return kindName(d) + ' · ' + tr('сердечки приходят уведомлением');
-  return kindName(d) + ' · ' + said(statusLine(d, { hhmm, ago }));
+  return kindName(d) + ' · ' + said(statusLine(d, { hhmm, ago, ownId }));
 }
 
-function removalNote(d) {
-  const how = removal(d);
+function removalNote(d, ownId) {
+  const how = removal(d, ownId);
+  if (!how) return null;
   if (how === 'unlink') return tr('Бот забудет этот чат. Привязать снова можно в самом боте.');
   if (how === 'disconnect') {
     if (isWatch(d)) return tr('Вернуть их можно по коду с экрана часов.');
@@ -197,7 +198,7 @@ function removalNote(d) {
     : tr('Он вернётся, когда на нём снова откроют приложение. Чтобы сердечки туда не приходили, выключи «Получать сердечки».');
 }
 
-const removalWord = (d) => ({ hide: tr('Убрать из списка'), unlink: tr('Отвязать Telegram'), disconnect: tr('Отключить') })[removal(d)];
+const removalWord = (d, ownId) => ({ hide: tr('Убрать из списка'), unlink: tr('Отвязать Telegram'), disconnect: tr('Отключить') })[removal(d, ownId)];
 
 function KindIcon({ d, big }) {
   return html`<span class=${'kind-icon' + (big ? ' big' : '')}><${Icon} name=${kindInfo(d.kind).icon} size=${big ? 22 : 18} /></span>`;
@@ -293,7 +294,8 @@ function Devices({ model }) {
   }
 
   const shown = opened && devices?.find((d) => d.id === opened);
-  if (shown) return html`<${DeviceCard} d=${shown} back=${() => open(null)} change=${change} error=${error}
+  const ownId = model.ownDevice;
+  if (shown) return html`<${DeviceCard} d=${shown} ownId=${ownId} back=${() => open(null)} change=${change} error=${error}
     removing=${removing} setRemoving=${setRemoving} remove=${remove} tokenAsked=${tokenAsked} setTokenAsked=${setTokenAsked} newToken=${newToken} />`;
 
   const canAdd = name.trim() && (receives || sends) && !busy;
@@ -309,7 +311,7 @@ function Devices({ model }) {
             <${KindIcon} d=${d} />
             <span class="col grow" style="min-width: 0">
               <span class="ellipsis" style="font-size: 13.5px">${d.name}</span>
-              <${RowStatus} d=${d} />
+              <${RowStatus} d=${d} ownId=${ownId} />
             </span>
             <${Icon} name="chevronRight" />
           </button>
@@ -341,7 +343,7 @@ function TimeInput({ value, onChange }) {
   return html`<input type="time" class="time" value=${value} onChange=${(e) => e.target.value && onChange(e.target.value)} />`;
 }
 
-function DeviceCard({ d, back, change, error, removing, setRemoving, remove, tokenAsked, setTokenAsked, newToken }) {
+function DeviceCard({ d, ownId, back, change, error, removing, setRemoving, remove, tokenAsked, setTokenAsked, newToken }) {
   const [nameText, setNameText] = useState(d.name);
   const parts = sections(d);
   const has = (c) => d.capabilities.includes(c);
@@ -385,7 +387,8 @@ function DeviceCard({ d, back, change, error, removing, setRemoving, remove, tok
     : isComputer(d) ? tr('По краям экрана этого компьютера') + '. ' + tr('Это общее с другими твоими приложениями: поменяешь здесь — поменяется и на телефоне. Звук, число сердечек, спокойный режим и язык — только на этом компьютере.')
     : isPhone(d) ? tr('Уведомлением на этот телефон') + '. ' + tr('На телефоне видна вся книга. Звук и вибрация — в настройках самого телефона.')
     : parts.includes('who') ? tr('Сердечки от людей из книги приходят всегда, кроме тихих часов.') : null;
-  const note = removalNote(d);
+  const note = removalNote(d, ownId);
+  const word = removalWord(d, ownId);
 
   return html`<div class="col" style="gap: 14px">
     <button class="link-row" onClick=${back}><${Icon} name="chevronLeft" /><span>${tr('Устройства')}</span></button>
@@ -393,7 +396,7 @@ function DeviceCard({ d, back, change, error, removing, setRemoving, remove, tok
       <${KindIcon} d=${d} big />
       <div class="col grow" style="min-width: 0">
         <div class="title ellipsis">${d.name}</div>
-        <span class="note">${cardStatus(d)}</span>
+        <span class="note">${cardStatus(d, ownId)}</span>
       </div>
     </div>
     ${till && html`<div class="pause-pill">${tr('На паузе до {time} · снять можно на нём', { time: hhmm(till) })}</div>`}
@@ -418,15 +421,15 @@ function DeviceCard({ d, back, change, error, removing, setRemoving, remove, tok
       <${Note}>${tr('Токен показывают один раз. Потерялся — выпусти новый: старый перестанет работать сразу, и новый надо будет вставить в прошивку.')}<//>
     </div>`}
     ${error && html`<div class="small danger">${error}</div>`}
-    <div class="col" style="gap: 6px">
+    ${word && html`<div class="col" style="gap: 6px">
       ${removing
         ? html`<div class="row" style="gap: 8px">
           <button class="pill" onClick=${() => setRemoving(false)}>${tr('Нет')}</button>
-          <button class="pill danger-fill" onClick=${() => remove(d)}>${removalWord(d)}</button>
+          <button class="pill danger-fill" onClick=${() => remove(d)}>${word}</button>
         </div>`
-        : html`<button class="link-row danger" onClick=${() => setRemoving(true)}><span>${removalWord(d)}</span></button>`}
+        : html`<button class="link-row danger" onClick=${() => setRemoving(true)}><span>${word}</span></button>`}
       ${note && html`<${Note}>${note}<//>`}
-    </div>
+    </div>`}
   </div>`;
 }
 

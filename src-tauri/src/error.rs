@@ -1,3 +1,5 @@
+use crate::limits::{self, Wait};
+
 /// Everything a call to Firebase Auth or the server can end with.
 #[derive(Debug, Clone)]
 pub enum Error {
@@ -5,8 +7,10 @@ pub enum Error {
     SignedOut,
     /// A Firebase Auth error code, e.g. "TOKEN_EXPIRED".
     Firebase(String),
-    /// The server answered with this status and its `error` text.
+    /// The server answered with this status and its `code` (else its `error` text).
     Status(u16, String),
+    /// 429: a limit; try again in this many seconds, if the server said.
+    TooMany(Option<u64>),
     /// No answer at all.
     Network,
 }
@@ -24,7 +28,11 @@ impl Error {
     }
 
     pub fn status(&self) -> u16 {
-        if let Error::Status(code, _) = self { *code } else { 0 }
+        match self {
+            Error::Status(code, _) => *code,
+            Error::TooMany(_) => 429,
+            _ => 0,
+        }
     }
 
     /// What the person reads.
@@ -32,6 +40,7 @@ impl Error {
         match self {
             Error::SignedOut => tr!("Нужно войти заново"),
             Error::Network => tr!("Нет связи, проверь интернет"),
+            Error::TooMany(retry_after) => too_many(*retry_after),
             Error::Firebase(code) => {
                 let code = code.split(' ').next().unwrap_or(code);
                 match code {
@@ -51,10 +60,19 @@ impl Error {
                 (404, _) => tr!("Не нашли"),
                 (409, "too_many_close") => tr!("Рядом уже 12 человек: сначала убери кого-нибудь."),
                 (409, _) => tr!("Уже есть в списке"),
-                (429, _) => tr!("Слишком много попыток, попробуй через час"),
+                (429, _) => too_many(None),
                 _ => tr!("Сервер не ответил, попробуй ещё раз"),
             },
         }
+    }
+}
+
+/// What a 429 says, by how long the server asks to wait.
+pub fn too_many(retry_after: Option<u64>) -> String {
+    match limits::wait(retry_after) {
+        Wait::Minute => tr!("Слишком много попыток, попробуй через минуту"),
+        Wait::Minutes => tr!("Слишком много попыток, попробуй через несколько минут"),
+        Wait::Hour => tr!("Слишком много попыток, попробуй через час"),
     }
 }
 

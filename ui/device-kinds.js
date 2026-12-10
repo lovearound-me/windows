@@ -45,8 +45,10 @@ export function pausedTill(d, now = new Date()) {
 const does = (d) => ({ key: receives(d) && sends(d) ? tr('принимает и отправляет') : receives(d) ? tr('принимает') : sends(d) ? tr('отправляет') : tr('не принимает') });
 
 /// What follows «<kind name> · »: `{key, args?, danger?, ok?}`.
-/// `opts`: `now`, `hhmm(date)`, `ago(date)` (the page's own formatters).
-export function statusLine(d, { now = new Date(), hhmm, ago }) {
+/// `opts`: `now`, `hhmm(date)`, `ago(date)` (the page's own formatters), `ownId` (the device
+/// this app is, if it is one: «это устройство»).
+export function statusLine(d, { now = new Date(), hhmm, ago, ownId = null }) {
+  if (ownId && d.id === ownId) return { key: tr('это устройство'), ok: true };
   if (isPhone(d)) {
     const till = pausedTill(d, now);
     return till ? { key: tr('на паузе до {time}'), args: { time: hhmm(till) } } : does(d);
@@ -70,8 +72,10 @@ export function sections(d) {
   return out;
 }
 
-/// 'hide' (it comes back by itself), 'unlink' (Telegram), 'disconnect'.
-export function removal(d) {
+/// 'hide' (it comes back by itself), 'unlink' (Telegram), 'disconnect'; null for the device this
+/// app is (`ownId`), which is not removed from itself.
+export function removal(d, ownId = null) {
+  if (ownId && d.id === ownId) return null;
   if (isTelegram(d)) return 'unlink';
   return kindInfo(d.kind).group === 'apps' ? 'hide' : 'disconnect';
 }

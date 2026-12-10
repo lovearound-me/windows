@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use crate::auth::Auth;
 use crate::config;
 use crate::error::{Error, Result};
+use crate::{limits, own_device};
 
 /// A contact from the server. Its color is not here: colors live on this PC.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -137,6 +138,15 @@ impl Api {
         Ok((created.device, created.token))
     }
 
+    /// This PC as a device of the account: no token, it signs in as its person.
+    pub async fn make_own_device(&self, name: &str) -> Result<Device> {
+        #[derive(Deserialize)]
+        struct Created {
+            device: Device,
+        }
+        Ok(decode::<Created>(self.request("POST", "v1/devices", Some(own_device::new_device(name))).await?)?.device)
+    }
+
     pub async fn delete_device(&self, id: &str) -> Result<()> {
         self.request("DELETE", &format!("v1/devices/{id}"), None).await?;
         Ok(())
@@ -179,9 +189,13 @@ impl Api {
             if status == 401 && attempt == 0 {
                 continue;
             }
+            let retry_header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
             let data = resp.bytes().await?.to_vec();
             if !(200..300).contains(&status) {
                 let json: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
+                if status == 429 {
+                    return Err(Error::TooMany(limits::retry_after(&json, retry_header.as_deref())));
+                }
                 // `code` is for programs; `error` is the same in words and may change.
                 let said = json["code"].as_str().or(json["error"].as_str()).unwrap_or("");
                 return Err(Error::Status(status, said.to_string()));

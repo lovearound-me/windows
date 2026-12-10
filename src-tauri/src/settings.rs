@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::own_device::OwnDevice;
+
 /// How many emoji float up per signal unless the receiver set otherwise.
 pub const DEFAULT_EMOJI_COUNT: i64 = 40;
 
@@ -36,6 +38,9 @@ pub struct Settings {
     pub login_item_set_up: bool,
     /// A code from `i18n::CODES`, or "" for Windows' language.
     pub language: String,
+    /// This PC as a device of the signed-in account, once made. «Получать
+    /// сердечки» and «от кого угодно» above are then a copy of its settings.
+    pub device: Option<OwnDevice>,
 }
 
 pub const FOREVER: i64 = i64::MAX;
@@ -65,6 +70,7 @@ impl Default for Settings {
             paused_until: None,
             login_item_set_up: false,
             language: String::new(),
+            device: None,
         }
     }
 }
@@ -88,5 +94,32 @@ impl Settings {
                 let _ = std::fs::rename(&tmp, file);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::own_device::OwnDevice;
+
+    #[test]
+    fn a_file_from_before_devices_loads() {
+        let old = br#"{"myColor": 3, "acceptAnyone": false, "receiveHere": true, "pausedUntil": null}"#;
+        let settings: Settings = serde_json::from_slice(old).unwrap();
+        assert_eq!(settings.my_color, 3);
+        assert!(!settings.accept_anyone);
+        assert_eq!(settings.device, None);
+    }
+
+    #[test]
+    fn the_device_is_kept() {
+        let mut settings = Settings::default();
+        settings.device = Some(OwnDevice { uid: "u1".into(), id: "d1".into(), settled: true });
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["device"], serde_json::json!({ "uid": "u1", "id": "d1", "settled": true }));
+        let back: Settings = serde_json::from_value(saved).unwrap();
+        assert_eq!(back.device, settings.device);
+        let unsettled: OwnDevice = serde_json::from_value(serde_json::json!({ "uid": "u1", "id": "d1" })).unwrap();
+        assert!(!unsettled.settled);
     }
 }

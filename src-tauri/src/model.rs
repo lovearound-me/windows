@@ -9,12 +9,13 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-use crate::api::{Api, Contact};
+use crate::api::{Api, Contact, Device};
 use crate::auth::Auth;
 use crate::error::{Error, Result};
 use crate::settings::{self, Settings, FOREVER};
 use crate::stream::{self, Cmd, Event};
-use crate::{config, overlay, presenting, tray, ui};
+use crate::own_device::{self, OwnDevice};
+use crate::{config, limits, overlay, presenting, tray, ui};
 
 /// The popover's screens. The book and the settings are windows of their own.
 #[derive(Clone, PartialEq, Serialize, serde::Deserialize)]
@@ -78,6 +79,9 @@ pub struct State {
     pub launch_at_login: bool,
     /// The contact the book shows on the right.
     pub book_selection: Option<String>,
+    /// The server said this account has computers enough (409
+    /// too_many_devices): a plain socket until the next launch.
+    device_refused: bool,
 }
 
 impl State {
@@ -129,7 +133,10 @@ struct Snapshot<'a> {
     waiting_for_browser: bool,
     offline: bool,
     created_device: Option<serde_json::Value>,
-    settings: &'a Settings,
+    /// Without `device`: the account's uid stays out of the pages.
+    settings: Settings,
+    /// This PC's id in «Устройства», so its card is «это устройство».
+    own_device: Option<&'a str>,
     anyone_sending: bool,
     paused: bool,
     pause_text: String,
@@ -167,6 +174,9 @@ pub struct Model {
     /// Saves go to the server one after another, in the order made, and a
     /// reload waits for them: halfway through it would show a new order half-applied.
     saving: tokio::sync::Mutex<()>,
+    /// Making this PC's device, changing its switches and mirroring them back
+    /// go one at a time, so an old answer never undoes a newer change.
+    device_lock: tokio::sync::Mutex<()>,
 }
 
 impl Model {
@@ -199,6 +209,7 @@ impl Model {
             settings_file,
             first_launch,
             saving: tokio::sync::Mutex::new(()),
+            device_lock: tokio::sync::Mutex::new(()),
             state: Mutex::new(State {
                 signed_in: false,
                 email: None,
@@ -221,6 +232,7 @@ impl Model {
                 reorder_gen: 0,
                 launch_at_login: false,
                 book_selection: None,
+                device_refused: false,
             }),
         });
 
@@ -237,8 +249,20 @@ impl Model {
                         tauri::async_runtime::spawn(async move {
                             drop(model.saving.lock().await);
                             model.reload().await;
+                            model.mirror_own_device().await;
                         });
                     }
+                    Event::Device(answer) => {
+                        let model = model.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = answer.send(model.own_device().await);
+                        });
+                    }
+                    Event::DeviceGone(id) => model.update(|s| {
+                        if s.settings.device.as_ref().is_some_and(|d| d.id == id) {
+                            s.settings.device = None;
+                        }
+                    }),
                 }
             }
         });
@@ -327,7 +351,8 @@ impl Model {
             waiting_for_browser: s.waiting_for_browser,
             offline: s.offline,
             created_device: s.created_device.as_ref().map(|(name, token)| serde_json::json!({ "name": name, "token": token })),
-            settings: &s.settings,
+            settings: Settings { device: None, ..s.settings.clone() },
+            own_device: s.settings.device.as_ref().map(|d| d.id.as_str()),
             anyone_sending: s.anyone_sending,
             paused: s.is_paused(),
             pause_text: s.pause_text(),
@@ -483,10 +508,11 @@ impl Model {
                     model.sign_out();
                     model.update(|s| s.problem = Some(tr!("Нужно войти заново")));
                 }
-                // Sent from another device this hour, at a time not known
-                // here: wait a whole hour from now, a little longer than needed.
+                // Sent from another device this hour: the server says how much
+                // of the hour is left (unknown: 58 minutes from now).
                 Err(e) if e.status() == 429 => model.update(|s| {
-                    s.settings.anyone_sent_at = Some(now_ms() - 120_000);
+                    let retry_after = if let Error::TooMany(secs) = e { secs } else { None };
+                    s.settings.anyone_sent_at = Some(limits::anyone_sent_at(now_ms(), retry_after));
                     s.problem = None;
                 }),
                 Err(Error::Network) => model.update(|s| s.problem = Some(tr!("Не улетело, проверь интернет"))),
@@ -775,10 +801,26 @@ impl Model {
         });
     }
 
+    /// «Выйти»: this PC leaves the account's devices first (best effort, while
+    /// the session still works), then signs out.
+    pub async fn sign_out_here(&self) {
+        let _ = self.stream.send(Cmd::Stop);
+        let _guard = self.device_lock.lock().await;
+        let device = self.update(|s| s.settings.device.take());
+        if let Some(device) = device {
+            let _ = tokio::time::timeout(Duration::from_secs(10), self.api.delete_device(&device.id)).await;
+        }
+        self.sign_out();
+    }
+
+    /// Also when the session ends by itself: then the device stays remembered,
+    /// and the same account signing in again goes on with it (another
+    /// account makes its own).
     pub fn sign_out(&self) {
         let _ = self.stream.send(Cmd::Stop);
         self.auth.sign_out();
         self.update(|s| {
+            s.device_refused = false;
             s.offline_gen += 1;
             s.offline = false;
             s.online = false;
@@ -802,6 +844,8 @@ impl Model {
             s.settings.last_sent.clear();
             s.settings.paused_until = None;
             s.settings.anyone_sent_at = None;
+            // Gone with the account.
+            s.settings.device = None;
         });
         self.sign_out();
         Ok(())
@@ -819,20 +863,179 @@ impl Model {
         });
     }
 
-    pub fn set_accept_anyone(&self, on: bool) {
-        let anyone = self.update(|s| {
+    /// Shown at once; with a device, saved on it behind, and put back if that fails.
+    pub fn set_accept_anyone(self: &Arc<Self>, on: bool) {
+        let (before, anyone) = self.update(|s| {
+            let before = s.settings.accept_anyone;
             s.settings.accept_anyone = on;
-            s.settings.takes_anyone()
+            (before, s.settings.takes_anyone())
         });
         let _ = self.stream.send(Cmd::Anyone(anyone));
+        self.save_switch(own_device::anyone_change(on), move |s| s.settings.accept_anyone = before);
     }
 
-    pub fn set_receive_here(&self, on: bool) {
-        let anyone = self.update(|s| {
+    pub fn set_receive_here(self: &Arc<Self>, on: bool) {
+        let (before, anyone) = self.update(|s| {
+            let before = s.settings.receive_here;
             s.settings.receive_here = on;
-            s.settings.takes_anyone()
+            (before, s.settings.takes_anyone())
         });
         let _ = self.stream.send(Cmd::Anyone(anyone));
+        self.save_switch(own_device::receive_change(on), move |s| s.settings.receive_here = before);
+    }
+
+    // ---- this PC as a device ------------------------------------------------
+
+    /// The id for the socket: the remembered one, or one made now. None: a
+    /// plain socket (signed out, the account has computers enough, or making
+    /// it failed: then it is tried again at the next connect).
+    async fn own_device(&self) -> Option<String> {
+        let uid = self.auth.session()?.uid;
+        let _guard = self.device_lock.lock().await;
+        let known = self.update(|s| {
+            // Another account's, left from before.
+            if s.settings.device.as_ref().is_some_and(|d| d.uid != uid) {
+                s.settings.device = None;
+            }
+            s.settings.device.clone()
+        });
+        let device = match known {
+            Some(device) => device,
+            None => {
+                if self.read(|s| s.device_refused) {
+                    return None;
+                }
+                let name = own_device::name(std::env::var("COMPUTERNAME").ok());
+                match self.api.make_own_device(&name).await {
+                    Ok(made) => {
+                        let device = OwnDevice { uid, id: made.id, settled: false };
+                        self.update(|s| s.settings.device = Some(device.clone()));
+                        device
+                    }
+                    Err(Error::Status(409, code)) if code == "too_many_devices" => {
+                        self.update(|s| s.device_refused = true);
+                        return None;
+                    }
+                    Err(_) => return None,
+                }
+            }
+        };
+        if device.settled {
+            return Some(device.id);
+        }
+        // Made just now (or the carrying failed last time): the switches as
+        // they are here go over to it, once.
+        let (receive, anyone) = self.read(|s| (s.settings.receive_here, s.settings.accept_anyone));
+        if let Err(e) = self.api.change_device(&device.id, own_device::carry_over(receive, anyone)).await {
+            if e.status() == 404 {
+                self.forget_device(&device.id);
+            }
+            return None;
+        }
+        self.update(|s| {
+            if let Some(d) = s.settings.device.as_mut().filter(|d| d.id == device.id) {
+                d.settled = true;
+            }
+        });
+        Some(device.id)
+    }
+
+    fn forget_device(&self, id: &str) {
+        self.update(|s| {
+            if s.settings.device.as_ref().is_some_and(|d| d.id == id) {
+                s.settings.device = None;
+            }
+        });
+    }
+
+    fn settled_device(&self) -> Option<String> {
+        self.read(|s| s.settings.device.as_ref().filter(|d| d.settled).map(|d| d.id.clone()))
+    }
+
+    /// A switch changed here goes to the device (after any change still on its
+    /// way). Without a device it stays local: a device made later gets it.
+    fn save_switch(self: &Arc<Self>, change: serde_json::Value, put_back: impl FnOnce(&mut State) + Send + 'static) {
+        let model = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let guard = model.device_lock.lock().await;
+            let Some(id) = model.settled_device() else { return };
+            match model.api.change_device(&id, change).await {
+                Ok(device) => model.mirror(&device),
+                // Removed from another app: made again, with the switches as they are here.
+                Err(e) if e.status() == 404 => {
+                    model.forget_device(&id);
+                    drop(guard);
+                    model.restart_stream();
+                }
+                Err(e) => {
+                    let anyone = model.update(|s| {
+                        put_back(s);
+                        s.problem = Some(save_problem(&e));
+                        s.settings.takes_anyone()
+                    });
+                    let _ = model.stream.send(Cmd::Anyone(anyone));
+                }
+            }
+        });
+    }
+
+    /// The device's two switches into the local copy, which shows before the
+    /// list comes and works without a device. The caller holds `device_lock`.
+    fn mirror(&self, device: &Device) {
+        let Ok(entry) = serde_json::to_value(device) else { return };
+        let (receive, anyone) = own_device::switches(&entry);
+        let changed = self.update(|s| {
+            if !s.settings.device.as_ref().is_some_and(|d| d.settled && d.id == device.id) {
+                return None;
+            }
+            let before = s.settings.takes_anyone();
+            if let Some(receive) = receive {
+                s.settings.receive_here = receive;
+            }
+            if let Some(anyone) = anyone {
+                s.settings.accept_anyone = anyone;
+            }
+            let after = s.settings.takes_anyone();
+            (after != before).then_some(after)
+        });
+        if let Some(anyone) = changed {
+            let _ = self.stream.send(Cmd::Anyone(anyone));
+        }
+    }
+
+    /// At every connect and `sync`: another app may have changed the switches.
+    /// Skipped while a change made here is on its way.
+    async fn mirror_own_device(&self) {
+        let Some(id) = self.settled_device() else { return };
+        let Ok(_guard) = self.device_lock.try_lock() else { return };
+        if let Ok(list) = self.api.devices().await {
+            if let Some(device) = list.iter().find(|d| d.id == id) {
+                self.mirror(device);
+            }
+        }
+    }
+
+    /// GET /v1/devices for «Устройства», mirroring this PC's entry.
+    pub async fn devices(&self) -> Result<Vec<Device>> {
+        let guard = self.device_lock.try_lock().ok();
+        let list = self.api.devices().await?;
+        if guard.is_some() {
+            if let Some(device) = self.settled_device().and_then(|id| list.iter().find(|d| d.id == id)) {
+                self.mirror(device);
+            }
+        }
+        Ok(list)
+    }
+
+    /// A change from a device's card; this PC's own is mirrored here too.
+    pub async fn change_device(&self, id: &str, change: serde_json::Value) -> Result<Device> {
+        let own = self.read(|s| s.settings.device.as_ref().is_some_and(|d| d.id == id));
+        let _guard = if own { Some(self.device_lock.lock().await) } else { None };
+        let device = self.api.change_device(id, change).await?;
+        if own {
+            self.mirror(&device);
+        }
+        Ok(device)
     }
 
     /// Everything in the language just chosen: the tray at once, the pages
@@ -845,6 +1048,14 @@ impl Model {
 
     pub fn set_route(&self, route: Route) {
         self.update(|s| s.route = route);
+    }
+}
+
+/// A change that did not save: the limit's own words, or «Не получилось сохранить».
+pub fn save_problem(e: &Error) -> String {
+    match e {
+        Error::TooMany(_) | Error::SignedOut | Error::Network => e.message(),
+        _ => tr!("Не получилось сохранить"),
     }
 }
 
