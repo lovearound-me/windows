@@ -195,6 +195,7 @@ async fn change_device(model: M<'_>, id: String, change: serde_json::Value) -> A
 async fn new_device_token(model: M<'_>, id: String, name: String) -> Answer {
     let token = model.api.new_device_token(&id).await.map_err(|e| match e {
         Error::SignedOut | Error::Network | Error::TooMany(_) => e.message(),
+        Error::Status(409, ref code) if code == "no_token" => e.message(),
         _ => tr!("Не получилось, попробуй ещё раз"),
     })?;
     model.update(|s| s.created_device = Some((name, token)));

@@ -1,4 +1,4 @@
-/// needed-server on Cloud Run (REST + WS /v1/stream).
+/// The server, one machine behind Google's load balancer (REST + WS /v1/stream).
 pub const API_BASE: &str = "https://api.lovearound.me";
 /// Firebase Web API key: public, identifies the project to Firebase Auth.
 pub const FIREBASE_API_KEY: &str = "AIzaSyBZJfln_KXsxRxo3fvVaV1ePmiVUIn5YXY";
