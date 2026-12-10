@@ -164,7 +164,9 @@ impl Api {
             let data = resp.bytes().await?.to_vec();
             if !(200..300).contains(&status) {
                 let json: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
-                return Err(Error::Status(status, json["error"].as_str().unwrap_or("").to_string()));
+                // `code` is for programs; `error` is the same in words and may change.
+                let said = json["code"].as_str().or(json["error"].as_str()).unwrap_or("");
+                return Err(Error::Status(status, said.to_string()));
             }
             return Ok(data);
         }

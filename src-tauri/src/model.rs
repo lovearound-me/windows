@@ -588,7 +588,7 @@ impl Model {
             let guard = model.saving.lock().await;
             if let Err(err) = model.api.update_contact(&id, None, None, Some(close), None).await {
                 drop(guard);
-                let full = matches!(&err, Error::Status(409, text) if text == "too many close");
+                let full = matches!(&err, Error::Status(409, text) if text == "too_many_close");
                 let problem = if full { err.message() } else { tr!("Не получилось сохранить") };
                 model.update(|s| s.problem = Some(problem));
                 model.reload().await;
