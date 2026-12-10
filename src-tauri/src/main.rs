@@ -184,6 +184,25 @@ async fn add_device(model: M<'_>, name: String, capabilities: Vec<String>) -> An
 }
 
 #[tauri::command]
+async fn change_device(model: M<'_>, id: String, change: serde_json::Value) -> Answer<api::Device> {
+    model.api.change_device(&id, change).await.map_err(|e| match e {
+        Error::Status(429, _) | Error::SignedOut | Error::Network => e.message(),
+        _ => tr!("Не получилось сохранить"),
+    })
+}
+
+/// A board's new token, shown once like a new board's.
+#[tauri::command]
+async fn new_device_token(model: M<'_>, id: String, name: String) -> Answer {
+    let token = model.api.new_device_token(&id).await.map_err(|e| match e {
+        Error::SignedOut | Error::Network => e.message(),
+        _ => tr!("Не получилось, попробуй ещё раз"),
+    })?;
+    model.update(|s| s.created_device = Some((name, token)));
+    Ok(())
+}
+
+#[tauri::command]
 async fn forget_created_device(model: M<'_>) -> Answer {
     model.update(|s| s.created_device = None);
     Ok(())
@@ -331,6 +350,8 @@ fn main() {
             resume,
             devices,
             add_device,
+            change_device,
+            new_device_token,
             forget_created_device,
             remove_device,
             copy,

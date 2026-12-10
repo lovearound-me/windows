@@ -182,3 +182,15 @@ input[type=range]:disabled { opacity: .5; }
 .book-heading.drop-target { background: color-mix(in srgb, var(--heart) 10%, transparent); border-radius: 7px; }
 .ghost { position: fixed; pointer-events: none; z-index: 10; padding: 4px 10px; border-radius: 7px; background: var(--raised); box-shadow: 0 3px 10px rgba(0,0,0,.2); font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
 .name-input { font: inherit; font-size: 22px; font-weight: 700; border: 0; outline: none; background: none; color: var(--ink); padding: 0; width: 100%; }
+
+/* Devices: rows that open a card, the kind's icon, the pause and time fields. */
+.device-row { gap: 10px; padding: 7px 12px; min-height: 48px; width: 100%; text-align: left; }
+.device-row:hover { background: var(--well); }
+.device-row > .icon { color: var(--faint); width: 16px; flex: none; }
+.kind-icon { width: 32px; height: 32px; border-radius: 8px; background: var(--well); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.kind-icon.big { width: 44px; height: 44px; border-radius: 22px; background: var(--heart-soft); color: var(--heart-deep); }
+.note.danger, .link-row.danger { color: var(--danger); }
+.ok { color: var(--ok); }
+.pause-pill { align-self: flex-start; padding: 5px 12px; border-radius: 13px; font-size: 12.5px; background: var(--heart-soft); color: var(--heart-deep); }
+input.time { height: 28px; padding: 0 6px; border-radius: 7px; border: 1px solid var(--hairline); background: var(--input); color: var(--ink); font: inherit; font-size: 13px; }
+select.book { height: 28px; padding: 0 6px; border-radius: 7px; border: 1px solid var(--hairline); background: var(--input); color: var(--ink); font: inherit; font-size: 13px; }

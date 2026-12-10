@@ -34,13 +34,17 @@ impl Contact {
     }
 }
 
-/// One of the user's own devices (a toy, a lamp, a board) with its own token.
+/// One place the hearts go: a phone, a computer, Telegram, a watch, a lamp, a board.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Device {
     pub id: String,
     pub name: String,
     pub capabilities: Vec<String>,
     pub last_seen_at: Option<String>,
+    /// Everything else the server says of it (kind, online, quiet_hours, paused_until,
+    /// blocked, book, …), passed to the settings page as it came: the page draws the card.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +142,20 @@ impl Api {
         Ok(())
     }
 
+    /// Name, capabilities, accept_anyone, quiet_hours or book: the device as it is after.
+    pub async fn change_device(&self, id: &str, change: serde_json::Value) -> Result<Device> {
+        decode(self.request("PATCH", &format!("v1/devices/{id}"), Some(change)).await?)
+    }
+
+    /// A board's new token, shown once; the old one stops at once.
+    pub async fn new_device_token(&self, id: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Token {
+            token: String,
+        }
+        Ok(decode::<Token>(self.request("POST", &format!("v1/devices/{id}/token"), None).await?)?.token)
+    }
+
     pub async fn delete_me(&self) -> Result<()> {
         self.request("DELETE", "v1/me", None).await?;
         Ok(())
@@ -176,4 +194,20 @@ impl Api {
 
 fn decode<T: serde::de::DeserializeOwned>(data: Vec<u8>) -> Result<T> {
     serde_json::from_slice(&data).map_err(|_| Error::Status(0, "bad response".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Device;
+    use serde_json::json;
+
+    #[test]
+    fn a_device_passes_on_what_it_does_not_know() {
+        let server = json!({
+            "id": "a2", "name": "iPhone", "capabilities": ["receive"], "last_seen_at": null, "kind": "ios",
+            "paused_until": "2026-12-10T18:00:00Z", "quiet_hours": { "from": "23:00", "to": "08:00", "tz": "UTC" },
+        });
+        let device: Device = serde_json::from_value(server.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&device).unwrap(), server);
+    }
 }
