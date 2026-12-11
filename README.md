@@ -53,7 +53,13 @@ As the [Mac app](https://github.com/lovearound-me/mac#readme) does, with Windows
   Belarus: `avsspc.dll`, 0xc0000005). The roots are Windows' own store
   (antivirus and company roots too) and Mozilla's. The updater's own client
   is rustls as well.
-- Updates: hourly, `lovearound.me/download/windows/latest.json`, signed with
+- After a start that ended early, the next one looks for an update before
+  anything else and installs it at once (`health.rs`, `updates::first_after_crash`):
+  a start leaves `logs\starting.txt`, gone after two minutes or at a clean exit.
+  It holds the start for 8 seconds at most when there is nothing new, so a build
+  that crashes is replaced without a download by hand (unless it crashes before
+  that check).
+- Updates: 15 seconds after the start, then hourly, `lovearound.me/download/windows/latest.json`, signed with
   a minisign key (public half in `tauri.conf.json`). Installed once nothing
   of the app is open and no sign-in in the browser is under way (for up to
   15 minutes). On Windows the install ends the process at once; the passive

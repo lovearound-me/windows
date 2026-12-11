@@ -10,6 +10,7 @@ mod auth;
 mod config;
 mod crash;
 mod error;
+mod health;
 mod limits;
 mod model;
 mod overlay;
@@ -591,6 +592,14 @@ fn run(context: tauri::Context<tauri::Wry>) {
         .setup(|app| {
             let handle = app.handle().clone();
             alog!("setup: version {}", app.package_info().version);
+            // Before anything that could crash again: a fixed build, if the last start died.
+            if health::begin() {
+                updates::first_after_crash(&handle);
+            }
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(health::LIVED).await;
+                health::lived();
+            });
             let model = Model::new(handle.clone());
             app.manage(model.clone());
 
@@ -652,7 +661,10 @@ fn run(context: tauri::Context<tauri::Wry>) {
         // Closing the book or the settings is not quitting: the app lives in the tray.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         RunEvent::ExitRequested { code: Some(code), .. } => alog!("exit requested, code {code}"),
-        RunEvent::Exit => alog!("exit: the app ends cleanly"),
+        RunEvent::Exit => {
+            health::lived();
+            alog!("exit: the app ends cleanly");
+        }
         _ => {}
     });
 }
