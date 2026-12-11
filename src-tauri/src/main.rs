@@ -444,6 +444,11 @@ fn main() {
     let crashed = std::env::args().any(|a| a == crash::FLAG);
     applog::init();
     crash::install(crashed);
+    // One crypto provider for every TLS connection (ours and the updater's),
+    // chosen here rather than left to the crates' features.
+    if rustls::crypto::ring::default_provider().install_default().is_err() {
+        alog!("start: a TLS provider was already chosen");
+    }
     // For the startup's own words (a failure box); the settings' choice comes with the model.
     i18n::set("");
     let context = tauri::generate_context!();

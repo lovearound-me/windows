@@ -23,8 +23,14 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
-tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+# TLS in Rust (rustls with ring), not Windows' Schannel: Schannel loads every
+# security provider installed on the PC into this process, and a broken one
+# kills it at the first request (Avest CSP, common in Belarus: an access
+# violation in avsspc.dll). The roots: Windows' own store (antivirus and
+# company roots included) and Mozilla's, checked by rustls itself.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

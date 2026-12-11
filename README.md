@@ -47,6 +47,12 @@ As the [Mac app](https://github.com/lovearound-me/mac#readme) does, with Windows
   window. Reports older than a day are deleted at startup.
 - "Запускать при входе в Windows": the Run key in HKCU (autostart plugin);
   on by default after the first launch.
+- TLS is rustls (ring), never Windows' Schannel: Schannel loads every
+  security provider installed on the PC into the app, and a broken one ends
+  it at the first request, with nothing in the log (Avest CSP, common in
+  Belarus: `avsspc.dll`, 0xc0000005). The roots are Windows' own store
+  (antivirus and company roots too) and Mozilla's. The updater's own client
+  is rustls as well.
 - Updates: hourly, `lovearound.me/download/windows/latest.json`, signed with
   a minisign key (public half in `tauri.conf.json`). Installed once nothing
   of the app is open and no sign-in in the browser is under way (for up to
