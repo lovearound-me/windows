@@ -45,6 +45,8 @@ fn palette_at(index: i64) -> u32 {
 
 /// The sender of a signal to anyone sees stars in this color.
 const STAR_COLOR: u32 = 0xF2C46B;
+/// How long an open sign-in holds an update back.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(15 * 60);
 /// "Рядом" holds 12 at most: the server refuses a 13th.
 const MAX_CLOSE: usize = 12;
 
@@ -61,6 +63,8 @@ pub struct State {
     sent_gen: u64,
     pub problem: Option<String>,
     pub waiting_for_browser: bool,
+    /// When the sign-in page was last opened: an update waits for it (`updates.rs`).
+    waiting_since: Option<Instant>,
     /// The stream is connected. A reconnect of a few seconds (after sleep, a
     /// new network, a settings change) does not count.
     pub online: bool,
@@ -221,6 +225,7 @@ impl Model {
                 sent_gen: 0,
                 problem: None,
                 waiting_for_browser: false,
+                waiting_since: None,
                 online: false,
                 offline: false,
                 offline_gen: 0,
@@ -243,7 +248,10 @@ impl Model {
                 match event {
                     Event::Online(up) => model.connection_changed(up),
                     Event::Signal => model.receive(),
-                    Event::AuthLost => model.sign_out(),
+                    Event::AuthLost => {
+                        alog!("stream: the session can no longer be refreshed");
+                        model.sign_out();
+                    }
                     Event::Sync => {
                         let model = model.clone();
                         tauri::async_runtime::spawn(async move {
@@ -371,7 +379,11 @@ impl Model {
     // ---- session ------------------------------------------------------------
 
     pub fn start(self: &Arc<Self>) {
-        let Some(session) = self.auth.session() else { return };
+        let Some(session) = self.auth.session() else {
+            alog!("start: signed out");
+            return;
+        };
+        alog!("start: signed in as {}", session.uid);
         self.update(|s| {
             s.signed_in = true;
             s.email = session.email.clone();
@@ -398,8 +410,14 @@ impl Model {
                 s.contacts = contacts;
                 s.problem = None;
             }),
-            Err(e) if e.ends_session() => self.sign_out(),
-            Err(_) => self.update(|s| s.problem = Some(tr!("Нет связи с сервером. Попробуем ещё раз чуть позже."))),
+            Err(e) if e.ends_session() => {
+                alog!("reload: the session ended: {e:?}");
+                self.sign_out();
+            }
+            Err(e) => {
+                alog!("reload failed: {e:?}");
+                self.update(|s| s.problem = Some(tr!("Нет связи с сервером. Попробуем ещё раз чуть позже.")));
+            }
         }
     }
 
@@ -730,8 +748,13 @@ impl Model {
 
     // ---- links --------------------------------------------------------------
 
-    pub fn handle_url(self: &Arc<Self>, link: &str) {
-        let Ok(url) = url::Url::parse(link) else { return };
+    /// `via`: how the link came, for the log (launch, deep-link, second launch, clipboard).
+    pub fn handle_url(self: &Arc<Self>, link: &str, via: &str) {
+        alog!("link via {via}: {}", crate::applog::redact(link));
+        let Ok(url) = url::Url::parse(link) else {
+            alog!("link: not a URL");
+            return;
+        };
         if !config::URL_SCHEMES.contains(&url.scheme()) {
             return;
         }
@@ -753,20 +776,30 @@ impl Model {
                 // redirect, then its "back" button, or a restored tab): the first
                 // one signs in and uses up the state, so a late copy is no news.
                 if self.read(|s| s.signed_in && !s.waiting_for_browser) {
+                    alog!("signin: already signed in and not waiting: a late copy of the link, ignored");
                     return;
                 }
                 let model = self.clone();
                 tauri::async_runtime::spawn(async move {
                     match model.auth.complete_sign_in(&url).await {
-                        Ok(()) => model.did_sign_in(),
+                        Ok(()) => {
+                            alog!("signin: done");
+                            model.did_sign_in();
+                        }
                         // Unless it's a copy that lost the race to the first one.
                         Err(e) => model.update(|s| {
                             if !s.signed_in {
+                                alog!("signin: failed: {e:?}");
                                 s.problem = Some(e.message())
+                            } else {
+                                alog!("signin: a copy that lost the race ({e:?}), ignored");
                             }
                         }),
                     }
-                    model.update(|s| s.waiting_for_browser = false);
+                    model.update(|s| {
+                        s.waiting_for_browser = false;
+                        s.waiting_since = None;
+                    });
                     ui::show_popover(&model.app, None);
                 });
             }
@@ -781,9 +814,19 @@ impl Model {
         self.update(|s| {
             s.problem = None;
             s.waiting_for_browser = true;
+            s.waiting_since = Some(Instant::now());
         });
         let url = self.auth.sign_in_url();
-        let _ = self.app.opener().open_url(url, None::<&str>);
+        match self.app.opener().open_url(url, None::<&str>) {
+            Ok(()) => alog!("signin: asked the browser to open the sign-in page"),
+            Err(e) => alog!("signin: the browser did not open: {e}"),
+        }
+    }
+
+    /// The sign-in page was opened in the last 15 minutes and has not come
+    /// back: an update now would restart the app and lose its one-time key.
+    pub fn signing_in(&self) -> bool {
+        self.read(|s| s.waiting_for_browser && s.waiting_since.is_some_and(|at| at.elapsed() < SIGN_IN_WAIT))
     }
 
     pub fn open_sign_in_methods(&self) {

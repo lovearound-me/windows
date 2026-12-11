@@ -59,6 +59,8 @@ async fn run(auth: Arc<Auth>, client: String, mut anyone: bool, events: Unbounde
     let mut backoff = 1.0f64;
     // The server turned the last handshake down: the cached token is stale.
     let mut refresh = false;
+    // Failures in a row: the log takes the first and every tenth.
+    let mut failures = 0u32;
     loop {
         if !running {
             match cmds.recv().await {
@@ -74,6 +76,21 @@ async fn run(auth: Arc<Auth>, client: String, mut anyone: bool, events: Unbounde
         }
         let end = socket(&auth, &client, &mut anyone, &mut refresh, &mut backoff, &events, &mut cmds).await;
         let _ = events.send(Event::Online(false));
+        // 1 again: this socket got "ready" (or it was the first try).
+        if backoff == 1.0 {
+            failures = 0;
+        }
+        match end {
+            End::Failed => {
+                if failures % 10 == 0 {
+                    alog!("stream: closed or failed ({} in a row)", failures + 1);
+                }
+                failures += 1;
+            }
+            End::Stopped => alog!("stream: stopped"),
+            End::Restart => alog!("stream: restarting"),
+            End::AuthLost => alog!("stream: sign-in lost"),
+        }
         match end {
             End::Stopped => running = false,
             End::Restart => backoff = 1.0,
@@ -143,6 +160,7 @@ async fn socket(
         result = connect => match result {
             Ok(Ok((ws, _))) => ws,
             Ok(Err(tungstenite::Error::Http(resp))) => {
+                alog!("stream: handshake refused: {}", resp.status().as_u16());
                 match (resp.status().as_u16(), device.as_ref()) {
                     (401, _) => *refresh = true,
                     // The sign-in is good: only the id is wrong (removed from
@@ -215,6 +233,7 @@ fn handle(text: &str, events: &UnboundedSender<Event>) -> bool {
     let Ok(msg) = serde_json::from_str::<Value>(text) else { return false };
     match msg["type"].as_str() {
         Some("ready") => {
+            alog!("stream: ready");
             let _ = events.send(Event::Online(true));
             let _ = events.send(Event::Sync);
             true

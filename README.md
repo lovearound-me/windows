@@ -19,11 +19,16 @@ As the [Mac app](https://github.com/lovearound-me/mac#readme) does, with Windows
   monitor, hidden from screen capture (`WDA_EXCLUDEFROMCAPTURE`).
 - "Тихо, когда что-то на весь экран" asks `SHQueryUserNotificationState`:
   a full-screen game or video, a presentation, or "busy" keep signals quiet.
+- A log for testers: `%APPDATA%\me.lovearound.windows\log.txt`, opened by
+  "Открыть папку с логом" in the tray menu and at the bottom of Settings.
+  Never holds a refresh, ID or device token.
 - "Запускать при входе в Windows": the Run key in HKCU (autostart plugin);
   on by default after the first launch.
 - Updates: hourly, `lovearound.me/download/windows/latest.json`, signed with
   a minisign key (public half in `tauri.conf.json`). Installed once nothing
-  of the app is open. The private key is only in the GitHub secret
+  of the app is open and no sign-in in the browser is under way (for up to
+  15 minutes). On Windows the install ends the process at once; the passive
+  installer starts the new version itself (`/R`). The private key is only in the GitHub secret
   `TAURI_SIGNING_PRIVATE_KEY` and in the owner's password manager, never in
   a file on a dev machine. Without it no update reaches the installed apps.
 
@@ -38,6 +43,7 @@ As the [Mac app](https://github.com/lovearound-me/mac#readme) does, with Windows
 | `tray.rs`, `ui.rs` | the tray icon and menu; the popover, book and settings windows |
 | `overlay.rs`, `presenting.rs` | the glow windows; full screen detection |
 | `updates.rs` | the updater |
+| `applog.rs` | `log.txt` in the data folder (≈256 KB, then `log.old.txt`): startup, sign-in steps, links, updates, tray, server errors, panics. No tokens |
 | `main.rs` | commands the pages call, plugins, startup |
 | `ui/` | the pages: Preact + htm (vendored, no build step), `lib.js` shared |
 

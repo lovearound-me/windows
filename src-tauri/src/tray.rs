@@ -41,6 +41,62 @@ static FLASH_GEN: AtomicU64 = AtomicU64::new(0);
 /// The heart in the notification area: a click opens the popover, a right
 /// click a small menu with the pause, the book, settings, updates and quitting.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
+    build(app)?;
+    // The menu comes with the look: built now, not left for the next change
+    // (the model's first changes were made before there was a tray).
+    *LAST.lock().unwrap() = None;
+    if let Some(model) = app.try_state::<Arc<Model>>() {
+        refresh(app, model.read(Look::of));
+    }
+    Ok(())
+}
+
+/// The heart is in the notification area, or made again. Windows can lose it
+/// without telling: Explorer busy or not there yet when it was added (the
+/// tray only re-adds it on Explorer's "TaskbarCreated", which then never
+/// comes). A change of the tooltip fails exactly when the icon isn't there.
+/// True when it had to be made again.
+pub fn ensure(app: &AppHandle, why: &str) -> bool {
+    let tooltip = LAST.lock().unwrap().as_ref().map(tooltip).unwrap_or_else(|| "Love Around".into());
+    match tray(app) {
+        Some(tray) if tray.set_tooltip(Some(&tooltip)).is_ok() => return false,
+        Some(_) => alog!("tray: the icon is gone ({why}), making it again"),
+        None => alog!("tray: no icon ({why}), making it"),
+    }
+    // On the main thread, which owns the icon's window: the old one is
+    // dropped (and its window destroyed) there. Right away when already on it.
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        drop(handle.remove_tray_by_id(ID));
+        match create(&handle) {
+            Ok(()) => alog!("tray: icon made"),
+            Err(e) => alog!("tray: could not make the icon: {e}"),
+        }
+    });
+    true
+}
+
+/// Looks for the heart now and then; the first look soon after launch, when
+/// Explorer may still have been starting.
+pub fn watch(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for wait in [10, 30].into_iter().chain(std::iter::repeat(120)) {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            ensure(&app, "check");
+        }
+    });
+}
+
+fn tooltip(look: &Look) -> String {
+    if look.paused {
+        format!("Love Around — {}", look.pause_text.to_lowercase())
+    } else {
+        "Love Around".into()
+    }
+}
+
+fn build(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id(ID)
         .icon(icon(false, None))
         .tooltip("Love Around")
@@ -64,6 +120,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 "book" => ui::show_book(app, None),
                 "settings" => ui::show_settings(app),
                 "updates" => updates::check_now(app),
+                "log" => crate::applog::open_folder(app),
                 "quit" => app.exit(0),
                 _ => {}
             }
@@ -88,7 +145,7 @@ pub fn refresh(app: &AppHandle, look: Look) {
     let Some(tray) = tray(app) else { return };
     let flash = *FLASH.lock().unwrap();
     let _ = tray.set_icon(Some(icon(look.paused, flash)));
-    let _ = tray.set_tooltip(Some(if look.paused { format!("Love Around — {}", look.pause_text.to_lowercase()) } else { "Love Around".into() }));
+    let _ = tray.set_tooltip(Some(tooltip(&look)));
     if let Ok(menu) = menu(app, &look) {
         let _ = tray.set_menu(Some(menu));
     }
@@ -116,6 +173,7 @@ fn menu(app: &AppHandle, look: &Look) -> tauri::Result<Menu<Wry>> {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
     }
     menu.append(&item("updates", &tr!("Проверить обновления…"))?)?;
+    menu.append(&item("log", &tr!("Открыть папку с логом"))?)?;
     menu.append(&item("quit", &tr!("Закрыть приложение"))?)?;
     Ok(menu)
 }

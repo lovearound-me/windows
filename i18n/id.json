@@ -1,6 +1,7 @@
 {
   "+ Подключить свою плату": "+ Hubungkan papan buatanmu",
   "Love Around не запускается при входе: после перезагрузки сердечки не придут, пока его не откроешь.": "Love Around tidak berjalan otomatis saat masuk: setelah restart, hati baru sampai setelah kamu membukanya.",
+  "Love Around не запустился: {error}\n\nПодробности в {log}": "Love Around tidak bisa dimulai: {error}\n\nDetailnya ada di {log}",
   "Love ID: {name}": "Love ID: {name}",
   "Windows не дал поменять автозапуск": "Windows tidak mengizinkan mengubah mulai otomatis",
   "{name} не увидит ни имя, ни цвет. Кружки можно переставлять перетаскиванием.": "{name} tidak akan melihat nama maupun warnanya. Kamu bisa mengatur ulang lingkaran dengan menyeretnya.",
@@ -125,6 +126,7 @@
   "Отвязать Telegram": "Lepaskan Telegram",
   "Отключить": "Putuskan",
   "Открыть ещё раз": "Buka lagi",
+  "Открыть папку с логом": "Buka folder log",
   "Отмена": "Batal",
   "Отправляет сердечки": "Mengirim hati",
   "Отправь его тем, кто хочет нажимать, когда думает о тебе.": "Kirimkan ke orang yang ingin mengetuk saat memikirkanmu.",

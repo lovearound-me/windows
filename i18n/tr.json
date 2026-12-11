@@ -1,6 +1,7 @@
 {
   "+ Подключить свою плату": "+ Kendi kartını bağla",
   "Love Around не запускается при входе: после перезагрузки сердечки не придут, пока его не откроешь.": "Love Around oturum açınca başlamıyor: yeniden başlatmadan sonra, sen açana kadar kalpler gelmez.",
+  "Love Around не запустился: {error}\n\nПодробности в {log}": "Love Around başlatılamadı: {error}\n\nAyrıntılar şurada: {log}",
   "Love ID: {name}": "Love ID: {name}",
   "Windows не дал поменять автозапуск": "Windows otomatik başlatmayı değiştirmeye izin vermedi",
   "{name} не увидит ни имя, ни цвет. Кружки можно переставлять перетаскиванием.": "{name} ne adı ne de rengi görecek. Daireleri sürükleyerek yeniden sıralayabilirsin.",
@@ -126,6 +127,7 @@
   "Отвязать Telegram": "Telegram bağlantısını kaldır",
   "Отключить": "Bağlantıyı kes",
   "Открыть ещё раз": "Yeniden aç",
+  "Открыть папку с логом": "Günlük klasörünü aç",
   "Отмена": "Vazgeç",
   "Отправляет сердечки": "Kalp gönderir",
   "Отправь его тем, кто хочет нажимать, когда думает о тебе.": "Seni düşündüğünde dokunmak isteyenlere gönder.",

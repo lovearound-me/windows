@@ -503,7 +503,7 @@ function Account({ model }) {
       </select>
     </div>
 
-    <div class="note center">Love Around ${model.version}</div>
+    <div class="note center">Love Around ${model.version} · <button class="link" style="font-size: inherit" onClick=${() => invoke('open_log_folder')}>${tr('Открыть папку с логом')}</button></div>
   </div>`;
 }
 

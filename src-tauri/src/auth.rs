@@ -124,11 +124,13 @@ impl Auth {
     pub fn sign_in_url(&self) -> String {
         let mut inner = self.inner.lock().unwrap();
         if let Some(pending) = &inner.pending {
+            alog!("signin: reusing the open request, state {}…", short(&pending.state));
             return pending.url.clone();
         }
         let state = uuid::Uuid::new_v4().to_string().to_uppercase();
         let key = SignInKey::new();
         let url = format!("{}/signin?state={state}&key={}", config::SITE, key.public());
+        alog!("signin: new request, state {}…", short(&state));
         inner.pending = Some(Pending { url: url.clone(), state, key });
         url
     }
@@ -139,17 +141,27 @@ impl Auth {
     /// read by anything that saw the link.
     pub async fn complete_sign_in(&self, url: &url::Url) -> Result<()> {
         let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+        let len = |name: &str| q.get(name).map_or("no".to_string(), |v| format!("yes ({})", v.len()));
+        alog!("signin: link with state {}, epk {}, box {}", len("state"), len("epk"), len("box"));
         let sealed = {
             let mut inner = self.inner.lock().unwrap();
             // The state proves the callback answers our own request, so a crafted
             // link cannot sign the app into someone else's account.
-            let Some(pending) = inner.pending.as_ref().filter(|p| q.get("state") == Some(&p.state)) else {
+            let theirs = q.get("state").map_or("", |s| s.as_str());
+            let Some(pending) = inner.pending.as_ref().filter(|p| theirs == p.state) else {
+                match &inner.pending {
+                    None => alog!("signin: state {}… but no request is open (made before a restart?)", short(theirs)),
+                    Some(p) => alog!("signin: state {}… does not match the open request's {}…", short(theirs), short(&p.state)),
+                }
                 return Err(Error::Firebase("BAD_CALLBACK".into()));
             };
+            alog!("signin: state {}… matches the open request", short(theirs));
             let sealed = q.get("box").and_then(|sealed| pending.key.open(q.get("epk").map_or("", |s| s.as_str()), sealed, &pending.state));
             let Some(sealed) = sealed.filter(|s| !s.uid.is_empty() && !s.rt.is_empty()) else {
+                alog!("signin: the box did not open (or holds no uid or token)");
                 return Err(Error::Firebase("BAD_CALLBACK".into()));
             };
+            alog!("signin: box opened: uid {}, email {}", sealed.uid, if sealed.email.is_empty() { "none" } else { &sealed.email });
             inner.pending = None;
             sealed
         };
@@ -158,7 +170,13 @@ impl Auth {
             email: Some(sealed.email).filter(|s| !s.is_empty()),
             refresh_token: sealed.rt,
         });
-        self.token(true).await?;
+        match self.token(true).await {
+            Ok(_) => alog!("signin: first token refresh ok"),
+            Err(e) => {
+                alog!("signin: first token refresh failed: {e:?}");
+                return Err(e);
+            }
+        }
         Ok(())
     }
 
@@ -177,6 +195,7 @@ impl Auth {
     // ---- session ------------------------------------------------------------
 
     pub fn sign_out(&self) {
+        alog!("auth: signed out here");
         let mut inner = self.inner.lock().unwrap();
         inner.session = None;
         inner.id_token = None;
@@ -204,12 +223,31 @@ impl Auth {
 }
 
 async fn call(req: reqwest::RequestBuilder) -> Result<Value> {
-    let resp = req.send().await?;
+    let resp = req.send().await.inspect_err(|e| alog!("auth: token refresh: no answer ({})", net_reason(e)))?;
     let status = resp.status().as_u16();
     let json: Value = resp.json().await.unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
         let code = json["error"]["message"].as_str().map(str::to_string).unwrap_or(format!("HTTP_{status}"));
+        alog!("auth: token refresh: HTTP {status}, {code}");
         return Err(Error::Firebase(code));
     }
     Ok(json)
+}
+
+/// The first 8 characters of a state, enough to tell requests apart in the log.
+fn short(state: &str) -> &str {
+    state.get(..8).unwrap_or(state)
+}
+
+/// Why a request got no answer, without its URL (a token refresh's carries the API key only, but still).
+pub fn net_reason(e: &reqwest::Error) -> &'static str {
+    if e.is_timeout() {
+        "timeout"
+    } else if e.is_connect() {
+        "connect"
+    } else if e.is_decode() || e.is_body() {
+        "body"
+    } else {
+        "other"
+    }
 }

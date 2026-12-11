@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[macro_use]
+mod applog;
+#[macro_use]
 mod i18n;
 mod api;
 mod auth;
@@ -295,30 +297,63 @@ async fn check_updates(app: AppHandle) -> Answer {
 }
 
 #[tauri::command]
+async fn open_log_folder(app: AppHandle) -> Answer {
+    applog::open_folder(&app);
+    Ok(())
+}
+
+#[tauri::command]
 async fn quit(app: AppHandle) -> Answer {
+    alog!("quit by hand");
     app.exit(0);
     Ok(())
 }
 
-fn handle_urls(app: &AppHandle, urls: impl IntoIterator<Item = String>) -> bool {
+/// `via`: where the links came from, for the log.
+fn handle_urls(app: &AppHandle, urls: impl IntoIterator<Item = String>, via: &str) -> bool {
     let model = app.state::<Arc<Model>>();
     let mut any = false;
     for url in urls {
         if config::URL_SCHEMES.iter().any(|s| url.starts_with(&format!("{s}:"))) {
-            model.handle_url(&url);
+            model.handle_url(&url, via);
             any = true;
         }
     }
     any
 }
 
+/// Before anything can show: a box saying the app could not start, and where its log is.
+fn fatal(message: &str) {
+    alog!("FATAL: {message}");
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let log = applog::path().map(|p| p.display().to_string()).unwrap_or_default();
+        let text = tr!("Love Around не запустился: {error}\n\nПодробности в {log}", error = message, log = log);
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (text, title) = (wide(&text), wide("Love Around"));
+        unsafe {
+            MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONERROR);
+        }
+    }
+    #[cfg(not(windows))]
+    eprintln!("Love Around: {message}");
+}
+
 fn main() {
-    let app = tauri::Builder::default()
+    applog::init();
+    // For the startup's own words (a failure box); the settings' choice comes with the model.
+    i18n::set("");
+    let context = tauri::generate_context!();
+    alog!("start: version {}, args: {}", context.package_info().version, applog::args(std::env::args().skip(1)));
+    let built = tauri::Builder::default()
         // First: a second launch (a click on a lovearound:// link, the Start menu)
         // hands its arguments to the running app and quits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if !handle_urls(app, argv.into_iter().skip(1)) {
-                ui::show_popover(app, None);
+            alog!("second launch: {}", applog::args(argv.iter().skip(1).cloned()));
+            if !handle_urls(app, argv.into_iter().skip(1), "second launch") {
+                ui::show_anyway(app);
             }
         }))
         .plugin(tauri_plugin_deep_link::init())
@@ -364,10 +399,12 @@ fn main() {
             hide,
             open_url,
             check_updates,
+            open_log_folder,
             quit,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            alog!("setup: version {}", app.package_info().version);
             let model = Model::new(handle.clone());
             app.manage(model.clone());
 
@@ -376,10 +413,15 @@ fn main() {
             let _ = app.deep_link().register_all();
             let links = handle.clone();
             app.deep_link().on_open_url(move |event| {
-                handle_urls(&links, event.urls().into_iter().map(|u| u.to_string()));
+                handle_urls(&links, event.urls().into_iter().map(|u| u.to_string()), "deep-link event");
             });
 
-            tray::create(&handle)?;
+            // Without the heart the app still runs: the watch makes it again.
+            match tray::create(&handle) {
+                Ok(()) => alog!("tray: icon made"),
+                Err(e) => alog!("tray: could not make the icon: {e}"),
+            }
+            tray::watch(&handle);
             overlay::watch(&handle);
             updates::watch(&handle);
             model.start();
@@ -389,7 +431,7 @@ fn main() {
                 .get_current()
                 .ok()
                 .flatten()
-                .is_some_and(|urls| handle_urls(&handle, urls.into_iter().map(|u| u.to_string())));
+                .is_some_and(|urls| handle_urls(&handle, urls.into_iter().map(|u| u.to_string()), "launch"));
             // Downloaded from someone's Love ID page: the page put the link on
             // the clipboard, so the first launch opens «Добавить» with it (after
             // signing in). Only the first launch looks; nothing leaves the PC.
@@ -397,23 +439,31 @@ fn main() {
                 || (model.first_launch
                     && model
                         .pasted_invite(handle.clipboard().read_text().ok())
-                        .map(|code| model.handle_url(&format!("{}://add/{code}", config::URL_SCHEMES[0])))
+                        .map(|code| model.handle_url(&format!("{}://add/{code}", config::URL_SCHEMES[0]), "clipboard at first launch"))
                         .is_some());
             let at_login = std::env::args().any(|a| a == AUTOSTART_FLAG);
             // The heart is often hidden in the tray's overflow: a launch by hand
             // opens the popover, so the app is visibly there.
             if !launched_by_link && (!at_login || !model.read(|s| s.signed_in)) {
-                ui::show_popover(&handle, None);
+                let shown = ui::show_popover(&handle, None);
+                alog!("setup: popover {}", if shown { "shown" } else { "not shown" });
             }
+            alog!("setup: done");
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("error while building Love Around");
-
-    app.run(|_app, event| {
-        // Closing the book or the settings is not quitting: the app lives in the tray.
-        if let RunEvent::ExitRequested { api, code: None, .. } = event {
-            api.prevent_exit();
+        .build(context);
+    let app = match built {
+        Ok(app) => app,
+        Err(e) => {
+            fatal(&e.to_string());
+            std::process::exit(1);
         }
+    };
+
+    app.run(|_app, event| match event {
+        // Closing the book or the settings is not quitting: the app lives in the tray.
+        RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+        RunEvent::ExitRequested { code: Some(code), .. } => alog!("exit, code {code}"),
+        _ => {}
     });
 }

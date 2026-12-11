@@ -1,6 +1,7 @@
 {
   "+ Подключить свою плату": "+ Connecter ta propre carte",
   "Love Around не запускается при входе: после перезагрузки сердечки не придут, пока его не откроешь.": "Love Around ne se lance pas à l’ouverture de session : après un redémarrage, les cœurs n’arriveront pas tant que tu ne l’ouvres pas.",
+  "Love Around не запустился: {error}\n\nПодробности в {log}": "Love Around n’a pas pu démarrer : {error}\n\nLes détails sont dans {log}",
   "Love ID: {name}": "Love ID : {name}",
   "Windows не дал поменять автозапуск": "Windows n’a pas permis de changer le lancement au démarrage",
   "{name} не увидит ни имя, ни цвет. Кружки можно переставлять перетаскиванием.": "{name} ne verra ni le nom ni la couleur. Tu peux réorganiser les cercles en les faisant glisser.",
@@ -126,6 +127,7 @@
   "Отвязать Telegram": "Dissocier Telegram",
   "Отключить": "Déconnecter",
   "Открыть ещё раз": "Rouvrir",
+  "Открыть папку с логом": "Ouvrir le dossier du journal",
   "Отмена": "Annuler",
   "Отправляет сердечки": "Envoie des cœurs",
   "Отправь его тем, кто хочет нажимать, когда думает о тебе.": "Envoie-le à ceux qui veulent toucher quand ils pensent à toi.",

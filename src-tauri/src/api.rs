@@ -175,7 +175,7 @@ impl Api {
     async fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Vec<u8>> {
         let method = reqwest::Method::from_bytes(method.as_bytes()).expect("method");
         for attempt in 0..2 {
-            let token = self.auth.token(attempt > 0).await?;
+            let token = self.auth.token(attempt > 0).await.inspect_err(|e| alog!("api: {method} /{path}: no token: {e:?}"))?;
             let mut req = self
                 .http
                 .request(method.clone(), format!("{}/{path}", config::API_BASE))
@@ -184,9 +184,10 @@ impl Api {
             if let Some(body) = &body {
                 req = req.json(body);
             }
-            let resp = req.send().await?;
+            let resp = req.send().await.inspect_err(|e| alog!("api: {method} /{path}: no answer ({})", crate::auth::net_reason(e)))?;
             let status = resp.status().as_u16();
             if status == 401 && attempt == 0 {
+                alog!("api: {method} /{path}: 401, again with a fresh token");
                 continue;
             }
             let retry_header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -194,12 +195,15 @@ impl Api {
             if !(200..300).contains(&status) {
                 let json: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
                 if status == 429 {
+                    alog!("api: {method} /{path}: 429");
                     return Err(Error::TooMany(limits::retry_after(&json, retry_header.as_deref())));
                 }
                 // `code` is for programs; `error` is the same in words and may change.
                 let said = json["code"].as_str().or(json["error"].as_str()).unwrap_or("");
+                alog!("api: {method} /{path}: {status} {said}");
                 return Err(Error::Status(status, said.to_string()));
             }
+            alog!("api: {method} /{path}: {status}");
             return Ok(data);
         }
         Err(Error::Status(401, "unauthorized".into()))

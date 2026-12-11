@@ -4,6 +4,11 @@ use tauri::{AppHandle, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogBuilder, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
 
+use std::sync::Arc;
+
+use tauri::Manager;
+
+use crate::model::Model;
 use crate::ui;
 
 /// Checks lovearound.me every hour, downloads a new build in the background
@@ -14,22 +19,41 @@ pub fn watch(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
-            let _ = install_when_idle(&app).await;
+            if let Err(e) = install_when_idle(&app).await {
+                alog!("update: {e}");
+            }
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
 }
 
+/// On Windows `install` starts the installer and ends this process at once
+/// (`std::process::exit`, in the updater plugin): the passive NSIS installer
+/// then starts the new version itself (`/R`, with this launch's arguments).
+/// So whatever is only in memory is gone, above all an open sign-in's
+/// one-time key: the update waits for the browser to come back, for up to
+/// 15 minutes (`Model::signing_in`).
 async fn install_when_idle(app: &AppHandle) -> tauri_plugin_updater::Result<()> {
-    let Some(update) = app.updater()?.check().await? else { return Ok(()) };
+    let Some(update) = app.updater_builder().on_before_exit(|| alog!("update: the installer is started, this process ends")).build()?.check().await? else {
+        return Ok(());
+    };
+    alog!("update: {} found (this is {}), downloading", update.version, update.current_version);
     let bytes = update.download(|_, _| {}, || {}).await?;
+    alog!("update: downloaded {} bytes", bytes.len());
     // Not while the popover or a window is open: the restart would close it
     // under the cursor. Signals during the restart are missed, like any time
     // the app is offline.
-    while ui::in_use(app) {
+    let mut said = false;
+    while ui::in_use(app) || app.state::<Arc<Model>>().signing_in() {
+        if !said {
+            alog!("update: waiting (a window is open or a sign-in is under way)");
+            said = true;
+        }
         tokio::time::sleep(Duration::from_secs(20)).await;
     }
+    alog!("update: installing {}", update.version);
     update.install(bytes)?;
+    // Reached on macOS and Linux only.
     app.restart();
 }
 
@@ -52,9 +76,11 @@ pub fn check_now(app: &AppHandle) {
                 )
                 .await;
                 if yes {
+                    alog!("update: {} chosen by hand, installing", update.version);
                     match update.download_and_install(|_, _| {}, || {}).await {
                         Ok(()) => app.restart(),
-                        Err(_) => {
+                        Err(e) => {
+                            alog!("update: {e}");
                             wait(
                                 dialog
                                     .message(tr!("Не получилось скачать обновление. Попробуй позже или скачай с lovearound.me."))
@@ -69,7 +95,8 @@ pub fn check_now(app: &AppHandle) {
             Ok(None) => {
                 wait(dialog.message(tr!("У тебя последняя версия, {version}.", version = app.package_info().version)).title("Love Around")).await;
             }
-            Err(_) => {
+            Err(e) => {
+                alog!("update: check failed: {e}");
                 wait(
                     dialog
                         .message(tr!("Не получилось проверить обновления. Проверь интернет и попробуй ещё раз."))
