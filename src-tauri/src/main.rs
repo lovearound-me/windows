@@ -408,6 +408,16 @@ async fn page_error(window: WebviewWindow, kind: String, message: String, place:
     Ok(())
 }
 
+/// A second launch's arguments that the deep-link plugin takes itself (the
+/// single instance's `deep-link` feature hands them to it before our
+/// callback): exactly one, and a link of ours. Anything else is ours to do.
+fn deep_link_took(args: &[String]) -> bool {
+    match args {
+        [only] => url::Url::parse(only).is_ok_and(|url| config::URL_SCHEMES.contains(&url.scheme())),
+        _ => false,
+    }
+}
+
 /// `via`: where the links came from, for the log.
 fn handle_urls(app: &AppHandle, urls: impl IntoIterator<Item = String>, via: &str) -> bool {
     let model = app.state::<Arc<Model>>();
@@ -517,7 +527,13 @@ fn run(context: tauri::Context<tauri::Wry>) {
         // hands its arguments to the running app and quits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             alog!("second launch: {}", applog::args(argv.iter().skip(1).cloned()));
-            if !handle_urls(app, argv.into_iter().skip(1), "second launch") {
+            let args: Vec<String> = argv.into_iter().skip(1).collect();
+            // The deep-link plugin has handled it already (its event, above):
+            // a second copy of a sign-in link would be refused and say so.
+            if deep_link_took(&args) {
+                return;
+            }
+            if !handle_urls(app, args, "second launch") {
                 ui::show_anyway(app);
             }
         }))
@@ -639,4 +655,22 @@ fn run(context: tauri::Context<tauri::Wry>) {
         RunEvent::Exit => alog!("exit: the app ends cleanly"),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deep_link_took;
+
+    #[test]
+    fn a_link_alone_is_the_deep_link_plugins() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(deep_link_took(&args(&["lovearound://signin?state=A&epk=B&box=C"])));
+        assert!(deep_link_took(&args(&["needed://add/ABCDE-12345"])));
+        // A launch by hand: nothing for the plugin, the popover is ours to show.
+        assert!(!deep_link_took(&args(&[])));
+        assert!(!deep_link_took(&args(&["--autostart"])));
+        assert!(!deep_link_took(&args(&["https://lovearound.me/i/ABCDE"])));
+        // The plugin takes only a single argument: with more, the link is ours.
+        assert!(!deep_link_took(&args(&["lovearound://add/ABCDE-12345", "--autostart"])));
+    }
 }
