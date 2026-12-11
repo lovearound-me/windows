@@ -48,7 +48,14 @@ impl Auth {
     pub fn new(dir: PathBuf, http: reqwest::Client) -> Self {
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("session.json");
-        let session = std::fs::read(&file).ok().and_then(|data| serde_json::from_slice(&data).ok());
+        let session = match std::fs::read(&file) {
+            Ok(data) => serde_json::from_slice(&data).inspect_err(|e| alog!("auth: session.json not readable ({e}), signed out")).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                alog!("auth: session.json could not be read: {e}");
+                None
+            }
+        };
         Auth {
             inner: Mutex::new(Inner { session, id_token: None, expires_at: Instant::now(), pending: None }),
             refreshing: tokio::sync::Mutex::new(()),
@@ -102,6 +109,7 @@ impl Auth {
         // token belongs to a session that is no longer here. Not SignedOut,
         // which would sign the new account out; the caller just tries again.
         let Some(session) = inner.session.as_mut().filter(|s| s.refresh_token == refresh_token) else {
+            alog!("auth: a token came for a session no longer here, dropped");
             return Err(Error::Network);
         };
         let changed = session.refresh_token != new_refresh;
@@ -113,6 +121,7 @@ impl Auth {
         if changed {
             self.save(&inner);
         }
+        alog!("auth: token refreshed, good for {expires_in} s{}", if changed { ", a new refresh token kept" } else { "" });
         Ok(id.to_string())
     }
 
@@ -215,8 +224,8 @@ impl Auth {
     fn save(&self, inner: &Inner) {
         if let Some(data) = inner.session.as_ref().and_then(|s| serde_json::to_vec(s).ok()) {
             let tmp = self.file.with_extension("tmp");
-            if std::fs::write(&tmp, data).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.file);
+            if let Err(e) = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, &self.file)) {
+                alog!("auth: session.json could not be saved: {e}");
             }
         }
     }

@@ -77,7 +77,10 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(file: &PathBuf) -> Self {
-        let mut settings: Settings = std::fs::read(file).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
+        let mut settings: Settings = match std::fs::read(file) {
+            Ok(data) => serde_json::from_slice(&data).inspect_err(|e| alog!("settings: settings.json not readable ({e}), the defaults")).unwrap_or_default(),
+            Err(_) => Settings::default(),
+        };
         settings.min_gap = nearest_gap(settings.min_gap);
         settings
     }
@@ -90,8 +93,8 @@ impl Settings {
     pub fn save(&self, file: &PathBuf) {
         if let Ok(data) = serde_json::to_vec_pretty(self) {
             let tmp = file.with_extension("tmp");
-            if std::fs::write(&tmp, data).is_ok() {
-                let _ = std::fs::rename(&tmp, file);
+            if let Err(e) = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, file)) {
+                alog!("settings: settings.json could not be saved: {e}");
             }
         }
     }

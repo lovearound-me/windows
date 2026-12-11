@@ -9,8 +9,25 @@ export const SITE = 'https://lovearound.me';
 
 const tauri = window.__TAURI__;
 
+/// An error in a page goes to the app's log in full; nothing is shown for it.
+function logError(kind, message, place, stack) {
+  try {
+    tauri.core.invoke('page_error', { kind, message: String(message), place: place ?? null, stack: stack ?? null }).catch(() => {});
+  } catch {
+    // No bridge: nothing to tell.
+  }
+}
+
+// First, before anything here can fail.
+addEventListener('error', (e) => logError('error', e.message, e.filename ? `${e.filename.split('/').pop()}:${e.lineno}:${e.colno}` : null, e.error?.stack));
+addEventListener('unhandledrejection', (e) => logError('unhandled rejection', e.reason?.message ?? e.reason, null, e.reason?.stack));
+
+/// A command of the app; one that fails is logged with its name (never its arguments).
 export function invoke(command, args) {
-  return tauri.core.invoke(command, args);
+  return tauri.core.invoke(command, args).catch((e) => {
+    logError('command failed', `${command}: ${e}`);
+    throw e;
+  });
 }
 
 // ---- language -------------------------------------------------------------------
@@ -251,6 +268,11 @@ const ICONS = {
   moon: { filled: true, d: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>' },
   power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
   play: { filled: true, d: '<path d="M7 4v16l13-8Z"/>' },
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 13H8M16 17H8"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  send: '<path d="M14.5 21.7a.5.5 0 0 0 .9 0l6.5-19a.5.5 0 0 0-.6-.6l-19 6.5a.5.5 0 0 0 0 .9l7.9 3.2a2 2 0 0 1 1.1 1.1Z"/><path d="m21.9 2.1-10.9 10.9"/>',
+  restart: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  heartBolt: '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/><path d="M12.5 8.5l-2 3.5h3l-2 3.5"/>',
 };
 
 export function Icon({ name, size, style }) {
@@ -482,6 +504,38 @@ export function startDrag(event, { onStart, onMove, onEnd }) {
   target.addEventListener('pointermove', move);
   target.addEventListener('pointerup', up);
   target.addEventListener('pointercancel', up);
+}
+
+// ---- the report for support ------------------------------------------------------
+
+export const COPIED_NOTICE = tr('Отчёт скопирован — вставь его в чат поддержки (Ctrl+V)');
+
+/// "48 КБ"
+export const reportSize = (bytes) => tr('{n} КБ', { n: Math.max(1, Math.round((bytes || 0) / 1024)) });
+
+/// A dark line saying what just happened (the report copied), for a moment.
+export function Toast({ text, bad }) {
+  return html`<div class=${'toast' + (bad ? ' bad' : '')} role="status"><${Icon} name=${bad ? 'alert' : 'check'} /><span>${text}</span></div>`;
+}
+
+/// «Скопировать отчёт» / «Написать в поддержку» with the result shown for a
+/// few seconds: `[run, said]`, `said` being { text, bad } or null.
+export function useReportAction() {
+  const [said, setSaid] = useState(null);
+  const timer = useRef();
+  const run = (command, args) => {
+    clearTimeout(timer.current);
+    return invoke(command, args)
+      .then((card) => {
+        setSaid({ text: COPIED_NOTICE, bad: false });
+        return card;
+      })
+      .catch((e) => setSaid({ text: String(e), bad: true }))
+      .finally(() => {
+        timer.current = setTimeout(() => setSaid(null), 6000);
+      });
+  };
+  return [run, said];
 }
 
 /// Ctrl+R and the browser's own menu mean nothing in an app window.

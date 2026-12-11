@@ -1,7 +1,7 @@
 // The popover over the tray: who you are thinking of, in one click.
 import {
   html, render, useState, useEffect, useRef, invoke, useModel, useNow, useDark, useFit, quietBrowser, tr,
-  Icon, Avatar, Caption, SearchField, IconButton, LinkRow, Banner, InviteRow, ContactForm, INVITE_MESSAGE,
+  Icon, Avatar, Caption, SearchField, IconButton, LinkRow, Banner, InviteRow, ContactForm, INVITE_MESSAGE, Toast,
   closeContacts, otherContacts, contactsByName, colorFor, anyoneWait, peopleCount, firstLetter, contains, startDrag,
 } from './lib.js';
 
@@ -25,7 +25,11 @@ function Root() {
       screen = html`<${ContactForm} key=${model.route.invite ?? ''} model=${model} invite=${model.route.invite} onDone=${back} onAdded=${back} />`;
     } else screen = html`<${Main} model=${model} />`;
   }
-  return html`<div ref=${root} style="padding: 14px">${screen}</div>`;
+  // «Скопировать отчёт для поддержки» from the tray, or a copy from the sign-in screen.
+  return html`<div ref=${root} class="col" style="padding: 14px; gap: 12px">
+    ${screen}
+    ${model?.notice && html`<${Toast} text=${model.notice} />`}
+  </div>`;
 }
 
 // ---- main ------------------------------------------------------------------------
@@ -227,10 +231,26 @@ function AnyoneCircle({ model, now, lift, hover }) {
 
 // ---- sign in ---------------------------------------------------------------------
 
+/// A sign-in that did not finish: what happened, what to do, and a way to us.
+function SignInFailure({ reason }) {
+  // The popover's own line at its foot says it was copied (model.notice).
+  const run = (command) => invoke(command, { notice: true }).catch(() => {});
+  return html`<div class="failure" role="alert">
+    <div class="what"><${Icon} name="alert" />
+      <span><b>${tr('Вход не завершился')}</b>${reason} ${tr('Нажми «Войти через браузер» ещё раз; не выйдет — напиши нам, разберёмся.')}</span></div>
+    <div class="grid2">
+      <button class="small-button" onClick=${() => run('support')}>${tr('Написать нам')}</button>
+      <button class="small-button" onClick=${() => run('copy_report')}>${tr('Скопировать отчёт')}</button>
+    </div>
+  </div>`;
+}
+
 function SignIn({ model }) {
   // Google, Apple and email all happen on lovearound.me/signin in the browser.
   const open = () => invoke('sign_in_in_browser');
-  const error = model.problem && html`<div class="error" role="alert"><${Icon} name="alert" size=${14} /><span>${model.problem}</span></div>`;
+  const error = model.signInFailure
+    ? html`<${SignInFailure} reason=${model.signInFailure} />`
+    : model.problem && html`<div class="error" role="alert"><${Icon} name="alert" size=${14} /><span>${model.problem}</span></div>`;
   return html`<div class="col" style="gap: 14px">
     <div class="col center" style="gap: 10px; padding-top: 8px; align-items: center">
       <div class="row" style="width: 56px; height: 56px; border-radius: 50%; background: var(--heart-soft); color: var(--heart); justify-content: center">

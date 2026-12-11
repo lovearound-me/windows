@@ -111,6 +111,7 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_menu_event(|app, event| {
             let model = app.state::<Arc<Model>>();
+            alog!("tray: menu {}", event.id().as_ref());
             match event.id().as_ref() {
                 "resume" => model.resume(),
                 "receive-on" => model.set_receive_here(true),
@@ -120,8 +121,13 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
                 "book" => ui::show_book(app, None),
                 "settings" => ui::show_settings(app),
                 "updates" => updates::check_now(app),
+                "report" => ui::show_report(app),
+                "copy-report" => copy_report(app),
                 "log" => crate::applog::open_folder(app),
-                "quit" => app.exit(0),
+                "quit" => {
+                    alog!("quit: by hand, from the tray menu");
+                    app.exit(0)
+                }
                 _ => {}
             }
         })
@@ -173,9 +179,30 @@ fn menu(app: &AppHandle, look: &Look) -> tauri::Result<Menu<Wry>> {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
     }
     menu.append(&item("updates", &tr!("Проверить обновления…"))?)?;
+    menu.append(&item("report", &tr!("Сообщить о проблеме…"))?)?;
+    menu.append(&item("copy-report", &tr!("Скопировать отчёт для поддержки"))?)?;
     menu.append(&item("log", &tr!("Открыть папку с логом"))?)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&item("quit", &tr!("Закрыть приложение"))?)?;
     Ok(menu)
+}
+
+/// «Скопировать отчёт для поддержки»: copied at once, then the popover opens
+/// with a short line at its foot saying so (the app has no notifications of
+/// its own, and a balloon from the tray would stay in the Action Center).
+fn copy_report(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let notice = match crate::report::copy(&app, None, None) {
+            Ok(_) => tr!("Отчёт скопирован — вставь его в чат поддержки (Ctrl+V)"),
+            Err(problem) => problem,
+        };
+        app.state::<Arc<Model>>().notify(notice);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            ui::show_popover(&handle, None);
+        });
+    });
 }
 
 /// The icon briefly takes the signal color when a signal arrives.

@@ -1,7 +1,7 @@
 // The settings: how a signal looks, when it may come, own devices, the account.
 import {
   html, render, useState, useEffect, useRef, invoke, useModel, useDark, useFit, quietBrowser, SITE, tr, LANG,
-  Icon, Avatar, Caption, Note, Field, SwitchRow, LinkRow, InviteRow, SwatchPicker, palette,
+  Icon, Avatar, Caption, Note, Field, SwitchRow, LinkRow, InviteRow, SwatchPicker, palette, Toast, useReportAction,
 } from './lib.js';
 import { kindInfo, statusLine, sections, removal, groups, pausedTill, isPhone, isComputer, isTelegram, isWatch } from './device-kinds.js';
 
@@ -503,7 +503,18 @@ function Account({ model }) {
       </select>
     </div>
 
-    <div class="note center">Love Around ${model.version} · <button class="link" style="font-size: inherit" onClick=${() => invoke('open_log_folder')}>${tr('Открыть папку с логом')}</button></div>
+    <${Footer} model=${model} />
+  </div>`;
+}
+
+/// «Love Around 0.2.21 · Скопировать отчёт для поддержки · Открыть папку с логом»
+function Footer({ model }) {
+  const [run, said] = useReportAction();
+  return html`<div class="col" style="gap: 8px">
+    <div class="note center">Love Around ${model.version}
+      · <button class="link" style="font-size: inherit" onClick=${() => run('copy_report')}>${tr('Скопировать отчёт для поддержки')}</button>
+      · <button class="link" style="font-size: inherit" onClick=${() => invoke('open_log_folder')}>${tr('Открыть папку с логом')}</button></div>
+    ${said && html`<${Toast} text=${said.text} bad=${said.bad} />`}
   </div>`;
 }
 

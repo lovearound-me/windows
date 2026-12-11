@@ -8,6 +8,7 @@
   --danger-soft: #FCEAE8; --danger-line: rgba(179, 38, 30, .28);
   --switch-on: #3FA05A; --star: #D99A1E; --star-off: #B9A596;
   --anyone-1: #FBE3D2; --anyone-2: #FCE6EA; --anyone-3: #F3E4F3;
+  --toast-ok: #8DCB9B; --toast-bad: #FF8A80;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -19,6 +20,7 @@
     --danger-soft: rgba(255, 138, 128, .12); --danger-line: rgba(255, 138, 128, .34);
     --star: #E8B54F; --star-off: #7D6A5E;
     --anyone-1: #4A3226; --anyone-2: #4A2C33; --anyone-3: #3E2C40;
+    --toast-ok: #39744A; --toast-bad: #B3261E;
     color-scheme: dark;
   }
 }
@@ -91,13 +93,18 @@ hr { border: 0; border-top: 1px solid var(--hairline); margin: 2px 0; width: 100
   background: var(--input); color: var(--ink); font: inherit; font-size: 13.5px; outline: none;
 }
 .field input:focus { border-color: var(--heart); }
+.field textarea {
+  padding: 8px 10px; border-radius: 8px; border: 1px solid var(--hairline); resize: none;
+  background: var(--input); color: var(--ink); font: inherit; font-size: 13.5px; outline: none;
+}
+.field textarea:focus { border-color: var(--heart); }
 input::placeholder { color: var(--faint); opacity: .8; }
 /* One's own link in "add by link": a red field, a note with a way to send it, the rest faded. */
 .field input.bad, .field input.bad:focus { border: 2px solid var(--danger); background: var(--danger-soft); color: var(--danger); }
-.own-link { display: flex; flex-direction: column; gap: 10px; padding: 11px; border-radius: 11px; background: var(--danger-soft); box-shadow: inset 0 0 0 1px var(--danger-line); color: var(--ink); }
-.own-link .what { display: flex; gap: 7px; align-items: flex-start; font-size: 13px; line-height: 1.4; }
-.own-link .what .icon { color: var(--danger); flex: none; margin-top: 1px; }
-.own-link b { display: block; color: var(--danger); font-size: 13.5px; }
+.own-link, .failure { display: flex; flex-direction: column; gap: 10px; padding: 11px; border-radius: 11px; background: var(--danger-soft); box-shadow: inset 0 0 0 1px var(--danger-line); color: var(--ink); }
+.own-link .what, .failure .what { display: flex; gap: 7px; align-items: flex-start; font-size: 13px; line-height: 1.4; }
+.own-link .what .icon, .failure .what .icon { color: var(--danger); flex: none; margin-top: 1px; }
+.own-link b, .failure b { display: block; color: var(--danger); font-size: 13.5px; }
 .own-link .pill { display: inline-flex; align-items: center; gap: 6px; }
 .own-link .pill:not(.danger-fill) { background: var(--paper); box-shadow: inset 0 0 0 1px var(--hairline); }
 .dimmed { opacity: .4; pointer-events: none; }
@@ -194,3 +201,18 @@ input[type=range]:disabled { opacity: .5; }
 .pause-pill { align-self: flex-start; padding: 5px 12px; border-radius: 13px; font-size: 12.5px; background: var(--heart-soft); color: var(--heart-deep); }
 input.time { height: 28px; padding: 0 6px; border-radius: 7px; border: 1px solid var(--hairline); background: var(--input); color: var(--ink); font: inherit; font-size: 13px; }
 select.book { height: 28px; padding: 0 6px; border-radius: 7px; border: 1px solid var(--hairline); background: var(--input); color: var(--ink); font: inherit; font-size: 13px; }
+
+/* ---- the report for support and the crash window ---- */
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.grid2 .small-button { flex: none; }
+.toast { display: flex; gap: 8px; align-items: center; padding: 9px 12px; border-radius: 10px; background: var(--ink); color: var(--paper); font-size: 12.5px; }
+.toast .icon { color: var(--toast-ok); flex: none; }
+.toast.bad .icon { color: var(--toast-bad); }
+.report-card { padding: 10px 12px; gap: 2px; }
+.file-badge { width: 32px; height: 32px; border-radius: 8px; background: var(--well); color: var(--faint); justify-content: center; flex: none; }
+.crash-badge { width: 56px; height: 56px; border-radius: 50%; background: var(--heart-soft); color: var(--heart); justify-content: center; }
+.crash-title { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.3; }
+details.more { font-size: 12px; color: var(--muted); }
+details.more summary { cursor: pointer; font-weight: 600; }
+details.more div { margin-top: 6px; padding: 8px 10px; background: var(--well); border-radius: 8px; font-family: Consolas, ui-monospace, monospace; font-size: 11px; line-height: 16px; color: var(--ink); word-break: break-word; }
+.selectable { -webkit-user-select: text; user-select: text; }

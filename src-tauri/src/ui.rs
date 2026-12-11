@@ -84,8 +84,9 @@ pub fn show_popover(app: &AppHandle, rect: Option<(i32, i32, u32, u32)>) -> bool
     let shown = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-    if let Err(e) = &shown {
-        alog!("popover: show failed: {e}");
+    match &shown {
+        Ok(()) => alog!("popover: shown"),
+        Err(e) => alog!("popover: show failed: {e}"),
     }
     shown.is_ok() && window.is_visible().unwrap_or(false)
 }
@@ -120,6 +121,7 @@ pub fn hide_popover(app: &AppHandle) {
         return;
     }
     let _ = window.hide();
+    alog!("popover: hidden");
     *HIDDEN_AT.lock().unwrap() = Some(Instant::now());
     let model = app.state::<Arc<Model>>();
     if !matches!(model.read(|s| s.route.clone()), Route::Add { .. }) {
@@ -163,6 +165,8 @@ pub fn fit(window: &WebviewWindow, height: f64) {
     let width = match window.label() {
         "popover" => POPOVER_WIDTH,
         "settings" => SETTINGS_WIDTH,
+        "report" => REPORT_WIDTH,
+        "crash" => CRASH_WIDTH,
         _ => return,
     };
     let max = window
@@ -178,6 +182,9 @@ pub fn fit(window: &WebviewWindow, height: f64) {
 }
 
 const SETTINGS_WIDTH: f64 = 420.0;
+const REPORT_WIDTH: f64 = 420.0;
+/// The crash window (`--crashed`, crash.rs).
+pub const CRASH_WIDTH: f64 = 460.0;
 
 /// The same for every window, or WebView2 refuses to make the second one:
 /// Tauri's defaults plus sound without a click, for the chime in the overlay.
@@ -200,7 +207,22 @@ fn window(app: &AppHandle, label: &str, title: &str, page: &str, size: (f64, f64
     if let Some((w, h)) = min {
         builder = builder.min_inner_size(w, h);
     }
-    builder.build().ok()
+    match builder.build() {
+        Ok(window) => {
+            alog!("window: {label} opened");
+            let label = label.to_string();
+            window.on_window_event(move |event| {
+                if let WindowEvent::Destroyed = event {
+                    alog!("window: {label} closed");
+                }
+            });
+            Some(window)
+        }
+        Err(e) => {
+            alog!("window: {label} could not be made: {e}");
+            None
+        }
+    }
 }
 
 fn bring(app: &AppHandle, window: &WebviewWindow) {
@@ -238,6 +260,17 @@ pub fn show_book(app: &AppHandle, contact: Option<String>) {
     bring(app, &window);
 }
 
+/// «Сообщить о проблеме…»: a small window, signed in or not.
+pub fn show_report(app: &AppHandle) {
+    let fresh = app.get_webview_window("report").is_none();
+    let Some(window) = window(app, "report", &tr!("Сообщить о проблеме"), "report.html", (REPORT_WIDTH, 360.0), None) else { return };
+    if fresh {
+        hide_popover(app);
+    } else {
+        bring(app, &window);
+    }
+}
+
 /// The page is drawn: a fresh window is shown only now.
 pub fn ready(app: &AppHandle, window: &WebviewWindow) {
     if window.label() != "popover" && !window.is_visible().unwrap_or(true) {
@@ -247,7 +280,7 @@ pub fn ready(app: &AppHandle, window: &WebviewWindow) {
 
 /// The open windows' titles in the language just chosen (the pages reload themselves).
 pub fn retitle(app: &AppHandle) {
-    for (label, title) in [("settings", tr!("Настройки")), ("book", tr!("Книга"))] {
+    for (label, title) in [("settings", tr!("Настройки")), ("book", tr!("Книга")), ("report", tr!("Сообщить о проблеме"))] {
         if let Some(window) = app.get_webview_window(label) {
             let _ = window.set_title(&title);
         }
@@ -265,7 +298,7 @@ pub fn close_windows(app: &AppHandle) {
 
 /// The popover, the book or the settings are in use: an update waits.
 pub fn in_use(app: &AppHandle) -> bool {
-    ["popover", "settings", "book"]
+    ["popover", "settings", "book", "report"]
         .iter()
         .filter_map(|label| app.get_webview_window(label))
         .any(|w| w.is_visible().unwrap_or(false))

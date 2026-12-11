@@ -8,12 +8,14 @@ mod i18n;
 mod api;
 mod auth;
 mod config;
+mod crash;
 mod error;
 mod limits;
 mod model;
 mod overlay;
 mod own_device;
 mod presenting;
+mod report;
 mod settings;
 mod signin_box;
 mod stream;
@@ -130,6 +132,7 @@ async fn select_contact(model: M<'_>, id: Option<String>) -> Answer {
 /// One setting by its name in settings.json; the rest stay as they are.
 #[tauri::command]
 async fn set_setting(model: M<'_>, key: String, value: Value) -> Answer {
+    alog!("settings: {key} = {}", setting_for_log(&key, &value));
     match key.as_str() {
         "acceptAnyone" => model.set_accept_anyone(value.as_bool().unwrap_or(true)),
         "receiveHere" => model.set_receive_here(value.as_bool().unwrap_or(true)),
@@ -145,6 +148,15 @@ async fn set_setting(model: M<'_>, key: String, value: Value) -> Answer {
         }),
     }
     Ok(())
+}
+
+/// A setting's new value as it may go in the log: free text only as its length.
+fn setting_for_log(key: &str, value: &Value) -> String {
+    match value {
+        Value::String(text) if key != "language" => format!("(text, {} characters)", text.chars().count()),
+        Value::Object(_) | Value::Array(_) => "(a list)".into(),
+        other => other.to_string(),
+    }
 }
 
 #[tauri::command]
@@ -183,12 +195,15 @@ async fn add_device(model: M<'_>, name: String, capabilities: Vec<String>) -> An
         Error::SignedOut | Error::TooMany(_) => e.message(),
         _ => tr!("Не получилось, попробуй ещё раз"),
     })?;
+    alog!("devices: added {} ({})", device.id, capabilities.join(","));
     model.update(|s| s.created_device = Some((device.name.clone(), token)));
     Ok(device)
 }
 
 #[tauri::command]
 async fn change_device(model: M<'_>, id: String, change: serde_json::Value) -> Answer<api::Device> {
+    let keys: Vec<&str> = change.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    alog!("devices: {id}: change {}", keys.join(","));
     model.change_device(&id, change).await.map_err(|e| model::save_problem(&e))
 }
 
@@ -200,6 +215,7 @@ async fn new_device_token(model: M<'_>, id: String, name: String) -> Answer {
         Error::Status(409, ref code) if code == "no_token" => e.message(),
         _ => tr!("Не получилось, попробуй ещё раз"),
     })?;
+    alog!("devices: {id}: a new token");
     model.update(|s| s.created_device = Some((name, token)));
     Ok(())
 }
@@ -212,6 +228,7 @@ async fn forget_created_device(model: M<'_>) -> Answer {
 
 #[tauri::command]
 async fn remove_device(model: M<'_>, id: String) -> Answer {
+    alog!("devices: {id}: remove");
     match model.api.delete_device(&id).await {
         // Already unplugged, from another device or by a click before.
         Ok(()) | Err(Error::Status(404, _)) => Ok(()),
@@ -227,13 +244,16 @@ async fn copy(app: AppHandle, text: String, secret: Option<bool>) -> Answer {
     #[cfg(windows)]
     if secret == Some(true) {
         use arboard::SetExtWindows;
+        alog!("clipboard: a device token, kept out of the history");
         return arboard::Clipboard::new()
             .and_then(|mut clipboard| clipboard.set().exclude_from_monitoring().text(text))
-            .map_err(|e| e.to_string());
+            .map_err(|e| e.to_string())
+            .inspect_err(|e| alog!("clipboard: refused: {e}"));
     }
     #[cfg(not(windows))]
     let _ = secret;
-    app.clipboard().write_text(text).map_err(|e| e.to_string())
+    alog!("clipboard: text copied ({} characters)", text.chars().count());
+    app.clipboard().write_text(text).map_err(|e| e.to_string()).inspect_err(|e| alog!("clipboard: refused: {e}"))
 }
 
 /// The code of an invite link on the clipboard, unless it is the user's own.
@@ -285,6 +305,7 @@ async fn hide(app: AppHandle, window: WebviewWindow) -> Answer {
 #[tauri::command]
 async fn open_url(app: AppHandle, url: String) -> Answer {
     if url.starts_with("https://") || url.starts_with("mailto:") {
+        alog!("link: opened {}", url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "mail".into()));
         app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -304,8 +325,86 @@ async fn open_log_folder(app: AppHandle) -> Answer {
 
 #[tauri::command]
 async fn quit(app: AppHandle) -> Answer {
-    alog!("quit by hand");
+    alog!("quit: by hand, from the popover");
     app.exit(0);
+    Ok(())
+}
+
+// ---- the report for support and errors in the pages ------------------------
+
+/// A window's handle as a number, for the clipboard's owner.
+fn owner(window: &WebviewWindow) -> Option<isize> {
+    #[cfg(windows)]
+    return window.hwnd().ok().map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// The report's name and size for its card, made now.
+#[tauri::command]
+async fn report_card(app: AppHandle, text: Option<String>) -> Answer<report::Card> {
+    Ok(report::card(&app, text.as_deref()))
+}
+
+/// The popover's line at its foot, when asked (`notice`) and there is a popover.
+fn notice(app: &AppHandle, asked: Option<bool>, result: &Answer<report::Card>) {
+    if asked != Some(true) {
+        return;
+    }
+    if let Some(model) = app.try_state::<Arc<Model>>() {
+        model.notify(match result {
+            Ok(_) => tr!("Отчёт скопирован — вставь его в чат поддержки (Ctrl+V)"),
+            Err(problem) => problem.clone(),
+        });
+    }
+}
+
+/// «Скопировать отчёт»: on the clipboard as a file.
+#[tauri::command]
+async fn copy_report(app: AppHandle, window: WebviewWindow, text: Option<String>, notice: Option<bool>) -> Answer<report::Card> {
+    alog!("report: copy asked in {}", window.label());
+    let result = report::copy(&app, text.as_deref(), owner(&window));
+    self::notice(&app, notice, &result);
+    result
+}
+
+/// «Написать в поддержку»: copied, then @LoveAroundHelpBot.
+#[tauri::command]
+async fn support(app: AppHandle, window: WebviewWindow, text: Option<String>, notice: Option<bool>) -> Answer<report::Card> {
+    alog!("report: «write to support» in {}", window.label());
+    let result = report::support(&app, text.as_deref(), owner(&window));
+    self::notice(&app, notice, &result);
+    result
+}
+
+#[tauri::command]
+async fn open_report(app: AppHandle) -> Answer {
+    ui::show_report(&app);
+    Ok(())
+}
+
+/// What the crash window shows (`--crashed` only).
+#[tauri::command]
+async fn crash_info(app: AppHandle) -> Answer<crash::Info> {
+    Ok(crash::info(&app))
+}
+
+#[tauri::command]
+async fn start_again(app: AppHandle) -> Answer {
+    crash::start_again(&app);
+    Ok(())
+}
+
+/// An error in a page (window.onerror, an unhandled rejection, a command that
+/// failed): logged in full, nothing shown.
+#[tauri::command]
+async fn page_error(window: WebviewWindow, kind: String, message: String, place: Option<String>, stack: Option<String>) -> Answer {
+    let cut = |s: String, n: usize| if s.chars().count() > n { s.chars().take(n).collect::<String>() + "…" } else { s };
+    let stack = stack.filter(|s| !s.is_empty()).map(|s| format!("\r\n{}", cut(s, 2000).replace('\n', "\r\n"))).unwrap_or_default();
+    alog!("page {}: {kind}: {}{}{stack}", window.label(), cut(message, 500), place.map(|p| format!(" at {p}")).unwrap_or_default());
     Ok(())
 }
 
@@ -342,11 +441,72 @@ fn fatal(message: &str) {
 }
 
 fn main() {
+    let crashed = std::env::args().any(|a| a == crash::FLAG);
     applog::init();
+    crash::install(crashed);
     // For the startup's own words (a failure box); the settings' choice comes with the model.
     i18n::set("");
     let context = tauri::generate_context!();
-    alog!("start: version {}, args: {}", context.package_info().version, applog::args(std::env::args().skip(1)));
+    alog!(
+        "start: version {}, {}, {}, args: {}",
+        context.package_info().version,
+        report::os_name(),
+        std::env::consts::ARCH,
+        applog::args(std::env::args().skip(1))
+    );
+    report::cleanup_now();
+    if crashed {
+        run_crashed(context);
+    } else {
+        run(context);
+    }
+}
+
+/// `--crashed`: the crash window and nothing else; no single instance, tray,
+/// updater or network. The process ends with the window.
+fn run_crashed(context: tauri::Context<tauri::Wry>) {
+    let built = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            strings,
+            crash_info,
+            copy_report,
+            support,
+            report_card,
+            open_log_folder,
+            start_again,
+            page_error,
+            fit,
+            ready,
+            hide,
+        ])
+        .setup(|app| {
+            // The language chosen in Settings, read without the rest of the app.
+            let chosen = app
+                .path()
+                .app_data_dir()
+                .ok()
+                .map(|d| settings::Settings::load(&d.join("settings.json")).language)
+                .unwrap_or_default();
+            i18n::set(&chosen);
+            if crash::window(app.handle()).is_none() {
+                fatal(&tr!("Love Around неожиданно закрылся"));
+                app.handle().exit(1);
+            }
+            Ok(())
+        })
+        .build(context);
+    match built {
+        Ok(app) => app.run(|_app, event| {
+            if let RunEvent::Exit = event {
+                alog!("crash: the window is closed");
+            }
+        }),
+        Err(e) => fatal(&e.to_string()),
+    }
+}
+
+fn run(context: tauri::Context<tauri::Wry>) {
     let built = tauri::Builder::default()
         // First: a second launch (a click on a lovearound:// link, the Start menu)
         // hands its arguments to the running app and quits.
@@ -401,6 +561,11 @@ fn main() {
             check_updates,
             open_log_folder,
             quit,
+            report_card,
+            copy_report,
+            support,
+            open_report,
+            page_error,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -410,7 +575,9 @@ fn main() {
 
             // The installer registers lovearound:// and needed://; this keeps
             // them pointing at this copy of the app even if it was moved.
-            let _ = app.deep_link().register_all();
+            if let Err(e) = app.deep_link().register_all() {
+                alog!("setup: the links could not be registered: {e}");
+            }
             let links = handle.clone();
             app.deep_link().on_open_url(move |event| {
                 handle_urls(&links, event.urls().into_iter().map(|u| u.to_string()), "deep-link event");
@@ -463,7 +630,8 @@ fn main() {
     app.run(|_app, event| match event {
         // Closing the book or the settings is not quitting: the app lives in the tray.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
-        RunEvent::ExitRequested { code: Some(code), .. } => alog!("exit, code {code}"),
+        RunEvent::ExitRequested { code: Some(code), .. } => alog!("exit requested, code {code}"),
+        RunEvent::Exit => alog!("exit: the app ends cleanly"),
         _ => {}
     });
 }

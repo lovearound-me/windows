@@ -62,6 +62,12 @@ pub struct State {
     pub sent: Option<String>,
     sent_gen: u64,
     pub problem: Option<String>,
+    /// A sign-in that did not finish, in words: the sign-in screen shows it
+    /// as a block with «Написать нам» and «Скопировать отчёт».
+    pub sign_in_failure: Option<String>,
+    /// A short line at the popover's foot («Отчёт скопирован…»), for a moment.
+    pub notice: Option<String>,
+    notice_gen: u64,
     pub waiting_for_browser: bool,
     /// When the sign-in page was last opened: an update waits for it (`updates.rs`).
     waiting_since: Option<Instant>,
@@ -134,6 +140,8 @@ struct Snapshot<'a> {
     route: &'a Route,
     sent: &'a Option<String>,
     problem: &'a Option<String>,
+    sign_in_failure: &'a Option<String>,
+    notice: &'a Option<String>,
     waiting_for_browser: bool,
     offline: bool,
     created_device: Option<serde_json::Value>,
@@ -224,6 +232,9 @@ impl Model {
                 sent: None,
                 sent_gen: 0,
                 problem: None,
+                sign_in_failure: None,
+                notice: None,
+                notice_gen: 0,
                 waiting_for_browser: false,
                 waiting_since: None,
                 online: false,
@@ -247,11 +258,8 @@ impl Model {
                 let Some(model) = weak.upgrade() else { return };
                 match event {
                     Event::Online(up) => model.connection_changed(up),
-                    Event::Signal => model.receive(),
-                    Event::AuthLost => {
-                        alog!("stream: the session can no longer be refreshed");
-                        model.sign_out();
-                    }
+                    Event::Signal(id) => model.receive(id.as_deref()),
+                    Event::AuthLost => model.sign_out_because("the stream's session can no longer be refreshed"),
                     Event::Sync => {
                         let model = model.clone();
                         tauri::async_runtime::spawn(async move {
@@ -267,6 +275,7 @@ impl Model {
                         });
                     }
                     Event::DeviceGone(id) => model.update(|s| {
+                        alog!("device: this PC's {id} is gone from the account, made again at the next connect");
                         if s.settings.device.as_ref().is_some_and(|d| d.id == id) {
                             s.settings.device = None;
                         }
@@ -283,6 +292,7 @@ impl Model {
                 let Some(model) = weak.upgrade() else { return };
                 let ended = model.read(|s| s.settings.paused_until.is_some() && !s.is_paused());
                 if ended {
+                    alog!("pause: over");
                     model.update(|s| s.settings.paused_until = None);
                 }
             }
@@ -298,6 +308,7 @@ impl Model {
                 let Some(model) = weak.upgrade() else { return };
                 let now = chrono::Utc::now();
                 if (now - last).num_seconds() > 30 {
+                    alog!("wake: the PC was asleep about {} s, the stream restarts", (now - last).num_seconds());
                     model.restart_stream();
                 }
                 last = now;
@@ -306,10 +317,14 @@ impl Model {
 
         let first_launch = !model.read(|s| s.settings.login_item_set_up);
         if first_launch {
-            let _ = app.autolaunch().enable();
+            match app.autolaunch().enable() {
+                Ok(()) => alog!("autostart: on, the first launch turns it on"),
+                Err(e) => alog!("autostart: could not be turned on at the first launch: {e}"),
+            }
             model.update(|s| s.settings.login_item_set_up = true);
         }
         let on = app.autolaunch().is_enabled().unwrap_or(false);
+        alog!("autostart: {}", if on { "on" } else { "off" });
         model.update(|s| s.launch_at_login = on);
         model
     }
@@ -356,6 +371,8 @@ impl Model {
             route: &s.route,
             sent: &s.sent,
             problem: &s.problem,
+            sign_in_failure: &s.sign_in_failure,
+            notice: &s.notice,
             waiting_for_browser: s.waiting_for_browser,
             offline: s.offline,
             created_device: s.created_device.as_ref().map(|(name, token)| serde_json::json!({ "name": name, "token": token })),
@@ -374,6 +391,24 @@ impl Model {
 
     pub fn version(&self) -> String {
         self.app.package_info().version.to_string()
+    }
+
+    /// The popover's line at its foot, gone after 5 seconds.
+    pub fn notify(self: &Arc<Self>, text: String) {
+        let gen = self.update(|s| {
+            s.notice = Some(text);
+            s.notice_gen += 1;
+            s.notice_gen
+        });
+        let model = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            model.update(|s| {
+                if s.notice_gen == gen {
+                    s.notice = None;
+                }
+            });
+        });
     }
 
     // ---- session ------------------------------------------------------------
@@ -404,6 +439,7 @@ impl Model {
         let provider = self.auth.provider();
         match result {
             Ok((me, contacts)) => self.update(|s| {
+                alog!("reload: {} contacts, {} close", contacts.len(), contacts.iter().filter(|c| c.is_close()).count());
                 let _ = me.uid;
                 s.provider = provider;
                 s.invite_url = Some(me.invite_url);
@@ -412,7 +448,7 @@ impl Model {
             }),
             Err(e) if e.ends_session() => {
                 alog!("reload: the session ended: {e:?}");
-                self.sign_out();
+                self.sign_out_because("the session ended at a reload");
             }
             Err(e) => {
                 alog!("reload failed: {e:?}");
@@ -424,6 +460,9 @@ impl Model {
     fn connection_changed(self: &Arc<Self>, up: bool) {
         let gen = self.update(|s| {
             s.offline_gen += 1;
+            if up && s.offline {
+                alog!("connection: back");
+            }
             if up {
                 s.online = true;
                 s.offline = false;
@@ -436,6 +475,9 @@ impl Model {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 model.update(|s| {
                     if s.offline_gen == gen {
+                        if s.signed_in && !s.offline {
+                            alog!("connection: none for 5 s, the popover says signals won't arrive");
+                        }
                         s.online = false;
                         s.offline = s.signed_in;
                     }
@@ -454,8 +496,10 @@ impl Model {
             s.settings.last_sent.insert(contact.id.clone(), now_ms());
             Some((s.color_for(&contact), s.sent_gen, s.settings.emoji_count, s.settings.calm))
         }) else {
+            alog!("signal: to {contact_id}: no such contact here");
             return;
         };
+        alog!("signal: to {contact_id}");
         let model = self.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -470,10 +514,15 @@ impl Model {
         let model = self.clone();
         let id = contact_id.to_string();
         tauri::async_runtime::spawn(async move {
-            match model.api.signal(&id).await {
+            let result = model.api.signal(&id).await;
+            match &result {
+                Ok(()) => alog!("signal: to {id}: sent"),
+                Err(e) => alog!("signal: to {id}: not sent: {e:?}"),
+            }
+            match result {
                 Ok(()) => model.update(|s| s.problem = None),
                 Err(e) if e.ends_session() => {
-                    model.sign_out();
+                    model.sign_out_because("a signal found the session ended");
                     model.update(|s| s.problem = Some(tr!("Нужно войти заново")));
                 }
                 Err(Error::Network) => model.update(|s| {
@@ -507,11 +556,17 @@ impl Model {
             true
         });
         if !go {
+            alog!("signal: to anyone: not now (one went this hour, or one is on its way)");
             return;
         }
+        alog!("signal: to anyone");
         let model = self.clone();
         tauri::async_runtime::spawn(async move {
             let result = model.api.signal_anyone().await;
+            match &result {
+                Ok(()) => alog!("signal: to anyone: sent"),
+                Err(e) => alog!("signal: to anyone: not sent: {e:?}"),
+            }
             let calm = model.read(|s| s.settings.calm);
             model.update(|s| s.anyone_sending = false);
             match result {
@@ -523,7 +578,7 @@ impl Model {
                     overlay::play(&model.app, STAR_COLOR, overlay::Emoji::Stars, settings::DEFAULT_EMOJI_COUNT, calm, false);
                 }
                 Err(e) if e.ends_session() => {
-                    model.sign_out();
+                    model.sign_out_because("a signal to anyone found the session ended");
                     model.update(|s| s.problem = Some(tr!("Нужно войти заново")));
                 }
                 // Sent from another device this hour: the server says how much
@@ -539,25 +594,34 @@ impl Model {
         });
     }
 
-    fn receive(&self) {
-        let show = self.update(|s| {
-            if s.is_paused() || !s.settings.receive_here {
-                return false;
+    /// `id`: the server's event id, for the log.
+    fn receive(&self, id: Option<&str>) {
+        let skipped = self.update(|s| {
+            if s.is_paused() {
+                return Some("paused");
+            }
+            if !s.settings.receive_here {
+                return Some("this PC does not receive");
             }
             // Not shown, and not saved for later: a signal is about the moment.
             if s.settings.quiet_when_presenting && presenting::now() {
-                return false;
+                return Some("something is full screen");
             }
             // The server lets one signal per sender through each second; a rarer
             // glow is this PC's own choice, and the ones in between are not shown.
             if s.last_shown.is_some_and(|at| at.elapsed().as_secs_f64() < s.settings.min_gap) {
-                return false;
+                return Some("sooner than the gap set in Settings");
             }
             s.last_shown = Some(Instant::now());
-            true
+            None
         });
-        if show {
-            self.play_effect();
+        let id = id.unwrap_or("?");
+        match skipped {
+            None => {
+                alog!("signal: received {id}, shown");
+                self.play_effect();
+            }
+            Some(why) => alog!("signal: received {id}, not shown: {why}"),
         }
     }
 
@@ -582,19 +646,26 @@ impl Model {
             }
             PauseLength::UntilResumed => FOREVER,
         };
+        match length {
+            PauseLength::UntilResumed => alog!("pause: until resumed"),
+            _ => alog!("pause: until {}", Local.timestamp_millis_opt(until).single().map(|t| t.format("%Y-%m-%d %H:%M %:z").to_string()).unwrap_or_default()),
+        }
         self.update(|s| s.settings.paused_until = Some(until));
     }
 
     pub fn resume(&self) {
+        alog!("pause: lifted by hand");
         self.update(|s| s.settings.paused_until = None);
     }
 
     // ---- contacts -----------------------------------------------------------
 
     pub async fn add_contact(&self, code: &str, label: &str, color: i64, close: bool) -> Result<String> {
-        let mut contact = self.api.add_contact(code, label, close, color).await?;
+        alog!("contacts: adding by code {}, close {close}, color {color}", crate::applog::code(code));
+        let mut contact = self.api.add_contact(code, label, close, color).await.inspect_err(|e| alog!("contacts: not added: {e:?}"))?;
         contact.color.get_or_insert(color);
         let id = contact.id.clone();
+        alog!("contacts: added {id}");
         self.update(|s| s.contacts.push(contact));
         Ok(id)
     }
@@ -605,10 +676,12 @@ impl Model {
         let label_changed = label != current.label;
         let color_changed = current.color != Some(color);
         if label_changed || color_changed {
+            alog!("contacts: {id}:{}{}", if label_changed { " renamed" } else { "" }, if color_changed { format!(" color {color}") } else { String::new() });
             let _guard = self.saving.lock().await;
             self.api
                 .update_contact(id, label_changed.then_some(label), None, None, color_changed.then_some(color))
-                .await?;
+                .await
+                .inspect_err(|e| alog!("contacts: {id}: not saved: {e:?}"))?;
         }
         self.update(|s| {
             if let Some(c) = s.contacts.iter_mut().find(|c| c.id == id) {
@@ -621,6 +694,7 @@ impl Model {
 
     /// Into "Рядом" or out of it: shown at once, saved behind.
     pub fn set_close(self: &Arc<Self>, id: &str, close: bool) {
+        alog!("contacts: {id}: {}", if close { "into «Рядом»" } else { "out of «Рядом»" });
         self.update(|s| {
             if let Some(c) = s.contacts.iter_mut().find(|c| c.id == id) {
                 c.close = Some(close);
@@ -631,6 +705,7 @@ impl Model {
         tauri::async_runtime::spawn(async move {
             let guard = model.saving.lock().await;
             if let Err(err) = model.api.update_contact(&id, None, None, Some(close), None).await {
+                alog!("contacts: {id}: «Рядом» not saved: {err:?}");
                 drop(guard);
                 let full = matches!(&err, Error::Status(409, text) if text == "too_many_close");
                 let problem = if full { err.message() } else { tr!("Не получилось сохранить") };
@@ -641,7 +716,8 @@ impl Model {
     }
 
     pub async fn remove(&self, id: &str) -> Result<()> {
-        self.api.delete_contact(id).await?;
+        alog!("contacts: removing {id}");
+        self.api.delete_contact(id).await.inspect_err(|e| alog!("contacts: {id}: not removed: {e:?}"))?;
         self.update(|s| {
             s.contacts.retain(|c| c.id != id);
             s.settings.last_sent.remove(id);
@@ -725,8 +801,12 @@ impl Model {
             }
             updates
         });
+        if !updates.is_empty() {
+            alog!("contacts: reordered, {} moved: {}", updates.len(), updates.iter().map(|(id, at)| format!("{id}→{at}")).collect::<Vec<_>>().join(" "));
+        }
         for (id, position) in updates {
-            if self.api.update_contact(&id, None, Some(position), None, None).await.is_err() {
+            if let Err(e) = self.api.update_contact(&id, None, Some(position), None, None).await {
+                alog!("contacts: the order not saved: {e:?}");
                 drop(guard);
                 self.update(|s| s.problem = Some(tr!("Не получилось сохранить порядок")));
                 self.reload().await;
@@ -741,8 +821,10 @@ impl Model {
         let bare = |code: &str| code.to_uppercase().replace('-', "");
         let own = self.read(|s| s.invite_url.clone()).and_then(|url| invite_id(&url));
         if own.is_some_and(|own| bare(&own) == bare(&code)) {
+            alog!("clipboard: holds the own invite {}, not offered", crate::applog::code(&code));
             return None;
         }
+        alog!("clipboard: holds an invite {}", crate::applog::code(&code));
         Some(code)
     }
 
@@ -790,7 +872,7 @@ impl Model {
                         Err(e) => model.update(|s| {
                             if !s.signed_in {
                                 alog!("signin: failed: {e:?}");
-                                s.problem = Some(e.message())
+                                s.sign_in_failure = Some(e.sign_in_reason());
                             } else {
                                 alog!("signin: a copy that lost the race ({e:?}), ignored");
                             }
@@ -803,7 +885,7 @@ impl Model {
                     ui::show_popover(&model.app, None);
                 });
             }
-            _ => {}
+            other => alog!("link: unknown kind {}", other.unwrap_or("(none)")),
         }
     }
 
@@ -813,13 +895,21 @@ impl Model {
     pub fn sign_in_in_browser(&self) {
         self.update(|s| {
             s.problem = None;
+            s.sign_in_failure = None;
             s.waiting_for_browser = true;
             s.waiting_since = Some(Instant::now());
         });
         let url = self.auth.sign_in_url();
         match self.app.opener().open_url(url, None::<&str>) {
             Ok(()) => alog!("signin: asked the browser to open the sign-in page"),
-            Err(e) => alog!("signin: the browser did not open: {e}"),
+            Err(e) => {
+                alog!("signin: the browser did not open: {e}");
+                self.update(|s| {
+                    s.waiting_for_browser = false;
+                    s.waiting_since = None;
+                    s.sign_in_failure = Some(tr!("Браузер не открылся."));
+                });
+            }
         }
     }
 
@@ -830,11 +920,16 @@ impl Model {
     }
 
     pub fn open_sign_in_methods(&self) {
-        let _ = self.app.opener().open_url(config::SIGN_IN_METHODS, None::<&str>);
+        if let Err(e) = self.app.opener().open_url(config::SIGN_IN_METHODS, None::<&str>) {
+            alog!("account: the sign-in methods page did not open: {e}");
+        }
     }
 
     fn did_sign_in(self: &Arc<Self>) {
-        self.update(|s| s.problem = None);
+        self.update(|s| {
+            s.problem = None;
+            s.sign_in_failure = None;
+        });
         self.start();
         self.update(|s| {
             s.route = match s.pending_add.take() {
@@ -847,12 +942,23 @@ impl Model {
     /// «Выйти»: this PC leaves the account's devices first (best effort, while
     /// the session still works), then signs out.
     pub async fn sign_out_here(&self) {
+        alog!("account: sign out by hand");
         let _ = self.stream.send(Cmd::Stop);
         let _guard = self.device_lock.lock().await;
         let device = self.update(|s| s.settings.device.take());
         if let Some(device) = device {
-            let _ = tokio::time::timeout(Duration::from_secs(10), self.api.delete_device(&device.id)).await;
+            match tokio::time::timeout(Duration::from_secs(10), self.api.delete_device(&device.id)).await {
+                Ok(Ok(())) => alog!("device: this PC's {} left the account", device.id),
+                Ok(Err(e)) => alog!("device: this PC's {} could not leave the account: {e:?}", device.id),
+                Err(_) => alog!("device: this PC's {} could not leave the account: no answer in 10 s", device.id),
+            }
         }
+        self.sign_out();
+    }
+
+    /// The session ended by itself (a refresh refused): signed out, and why in the log.
+    pub fn sign_out_because(&self, why: &str) {
+        alog!("account: signed out: {why}");
         self.sign_out();
     }
 
@@ -880,7 +986,9 @@ impl Model {
     }
 
     pub async fn delete_account(&self) -> Result<()> {
-        self.api.delete_me().await?;
+        alog!("account: delete asked");
+        self.api.delete_me().await.inspect_err(|e| alog!("account: not deleted: {e:?}"))?;
+        alog!("account: deleted");
         // Nothing of the old account carries over to the next one on this PC:
         // not when it last sent, not a pause, not the hour of "Кому-нибудь".
         self.update(|s| {
@@ -898,6 +1006,10 @@ impl Model {
         let autolaunch = self.app.autolaunch();
         let result = if on { autolaunch.enable() } else { autolaunch.disable() };
         let now = autolaunch.is_enabled().unwrap_or(false);
+        match &result {
+            Ok(()) => alog!("autostart: turned {} by hand, now {}", if on { "on" } else { "off" }, if now { "on" } else { "off" }),
+            Err(e) => alog!("autostart: could not be turned {}: {e}", if on { "on" } else { "off" }),
+        }
         self.update(|s| {
             if result.is_err() {
                 s.problem = Some(tr!("Windows не дал поменять автозапуск"));
@@ -910,6 +1022,7 @@ impl Model {
     pub fn read_launch_at_login(&self) {
         let on = self.app.autolaunch().is_enabled().unwrap_or(false);
         if self.read(|s| s.launch_at_login) != on {
+            alog!("autostart: changed outside the app, now {}", if on { "on" } else { "off" });
             self.update(|s| s.launch_at_login = on);
         }
     }
@@ -959,15 +1072,20 @@ impl Model {
                 let name = own_device::name(std::env::var("COMPUTERNAME").ok());
                 match self.api.make_own_device(&name).await {
                     Ok(made) => {
+                        alog!("device: this PC made as {}", made.id);
                         let device = OwnDevice { uid, id: made.id, settled: false };
                         self.update(|s| s.settings.device = Some(device.clone()));
                         device
                     }
                     Err(Error::Status(409, code)) if code == "too_many_devices" => {
+                        alog!("device: the account has computers enough, a plain socket until the next launch");
                         self.update(|s| s.device_refused = true);
                         return None;
                     }
-                    Err(_) => return None,
+                    Err(e) => {
+                        alog!("device: this PC could not be made: {e:?}, a plain socket for now");
+                        return None;
+                    }
                 }
             }
         };
@@ -978,11 +1096,13 @@ impl Model {
         // they are here go over to it, once.
         let (receive, anyone) = self.read(|s| (s.settings.receive_here, s.settings.accept_anyone));
         if let Err(e) = self.api.change_device(&device.id, own_device::carry_over(receive, anyone)).await {
+            alog!("device: the switches did not go over to {}: {e:?}", device.id);
             if e.status() == 404 {
                 self.forget_device(&device.id);
             }
             return None;
         }
+        alog!("device: the switches went over to {} (receive {receive}, anyone {anyone})", device.id);
         self.update(|s| {
             if let Some(d) = s.settings.device.as_mut().filter(|d| d.id == device.id) {
                 d.settled = true;
@@ -992,6 +1112,7 @@ impl Model {
     }
 
     fn forget_device(&self, id: &str) {
+        alog!("device: {id} forgotten here");
         self.update(|s| {
             if s.settings.device.as_ref().is_some_and(|d| d.id == id) {
                 s.settings.device = None;
@@ -1019,6 +1140,7 @@ impl Model {
                     model.restart_stream();
                 }
                 Err(e) => {
+                    alog!("device: a switch not saved on {id}: {e:?}, put back");
                     let anyone = model.update(|s| {
                         put_back(s);
                         s.problem = Some(save_problem(&e));
@@ -1040,6 +1162,9 @@ impl Model {
                 return None;
             }
             let before = s.settings.takes_anyone();
+            if receive.is_some_and(|r| r != s.settings.receive_here) || anyone.is_some_and(|a| a != s.settings.accept_anyone) {
+                alog!("device: the switches changed elsewhere: receive {receive:?}, anyone {anyone:?}");
+            }
             if let Some(receive) = receive {
                 s.settings.receive_here = receive;
             }

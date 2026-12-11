@@ -28,7 +28,8 @@ pub enum Event {
     /// The address book may have changed: on every (re)connect, since events
     /// could be missed while offline, and on a "sync" hint from the server.
     Sync,
-    Signal,
+    /// A signal, with the server's event id when it gave one.
+    Signal(Option<String>),
     AuthLost,
     /// Before each connect: this PC's device id, made first if there is none
     /// yet; None for a plain socket.
@@ -43,7 +44,8 @@ enum End {
     Stopped,
     Restart,
     AuthLost,
-    Failed,
+    /// Why, for the log.
+    Failed(&'static str),
 }
 
 /// WS /v1/stream: incoming events, reconnecting with backoff. Runs as one
@@ -81,9 +83,10 @@ async fn run(auth: Arc<Auth>, client: String, mut anyone: bool, events: Unbounde
             failures = 0;
         }
         match end {
-            End::Failed => {
+            // A long outage: the first failure and every tenth, each with its wait.
+            End::Failed(why) => {
                 if failures % 10 == 0 {
-                    alog!("stream: closed or failed ({} in a row)", failures + 1);
+                    alog!("stream: closed or failed: {why} ({} in a row), again in {backoff:.0} s", failures + 1);
                 }
                 failures += 1;
             }
@@ -98,7 +101,7 @@ async fn run(auth: Arc<Auth>, client: String, mut anyone: bool, events: Unbounde
                 let _ = events.send(Event::AuthLost);
                 running = false;
             }
-            End::Failed => {
+            End::Failed(_) => {
                 let delay = backoff;
                 backoff = (backoff * 2.0).min(60.0);
                 tokio::select! {
@@ -139,14 +142,14 @@ async fn socket(
             token
         }
         Err(e) if e.ends_session() => return End::AuthLost,
-        Err(_) => return End::Failed,
+        Err(_) => return End::Failed("no token"),
     };
     let url = format!(
         "{}/v1/stream{}",
         config::API_BASE.replacen("https://", "wss://", 1),
         own_device::stream_query(device.as_deref(), *anyone)
     );
-    let Ok(mut req) = url.into_client_request() else { return End::Failed };
+    let Ok(mut req) = url.into_client_request() else { return End::Failed("bad address") };
     let headers = req.headers_mut();
     if let Ok(v) = format!("Bearer {token}").parse() {
         headers.insert("Authorization", v);
@@ -155,6 +158,13 @@ async fn socket(
         headers.insert("X-Client", v);
     }
 
+    // Not on every try of a long outage: those are counted in run().
+    if *backoff == 1.0 {
+        alog!("stream: connecting ({})", match device.as_deref() {
+            Some(id) => format!("device {id}"),
+            None => format!("plain, anyone {}", *anyone),
+        });
+    }
     let connect = tokio::time::timeout(Duration::from_secs(20), tokio_tungstenite::connect_async(req));
     let mut ws = tokio::select! {
         result = connect => match result {
@@ -170,9 +180,10 @@ async fn socket(
                     }
                     _ => {}
                 }
-                return End::Failed;
+                return End::Failed("handshake refused");
             }
-            _ => return End::Failed,
+            Ok(Err(_)) => return End::Failed("could not connect"),
+            Err(_) => return End::Failed("no connection in 20 s"),
         },
         cmd = cmds.recv() => return command(cmd, anyone),
     };
@@ -182,6 +193,15 @@ async fn socket(
     let mut ping = interval_at(Instant::now() + Duration::from_secs(30), Duration::from_secs(30));
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut pong_due: Option<Instant> = None;
+    let since = Instant::now();
+    let mut ready = false;
+    // A socket that got "ready" says how it ended, whatever the count of failures.
+    let lost = |why: &'static str, ready: bool| {
+        if ready {
+            alog!("stream: disconnected after {} s: {why}", since.elapsed().as_secs());
+        }
+        End::Failed(why)
+    };
     loop {
         let deadline = pong_due.unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
         tokio::select! {
@@ -189,19 +209,27 @@ async fn socket(
                 Some(Ok(Message::Text(text))) => {
                     if handle(&text, events) {
                         *backoff = 1.0;
+                        ready = true;
                     }
                 }
                 Some(Ok(Message::Pong(_))) => pong_due = None,
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return End::Failed,
+                Some(Ok(Message::Close(frame))) => {
+                    if ready {
+                        alog!("stream: the server closed it: {}", frame.map(|f| format!("{} {}", u16::from(f.code), f.reason.as_str())).unwrap_or_else(|| "no reason".into()));
+                    }
+                    return lost("closed by the server", ready);
+                }
+                Some(Err(_)) => return lost("socket error", ready),
+                None => return lost("socket ended", ready),
                 Some(Ok(_)) => {}
             },
             _ = ping.tick() => {
                 if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
-                    return End::Failed;
+                    return lost("a ping could not be sent", ready);
                 }
                 pong_due.get_or_insert(Instant::now() + Duration::from_secs(10));
             }
-            _ = sleep_until(deadline), if pong_due.is_some() => return End::Failed,
+            _ = sleep_until(deadline), if pong_due.is_some() => return lost("no pong in 10 s", ready),
             cmd = cmds.recv() => {
                 // The device's own setting decides; the server closes its socket
                 // when that changes.
@@ -239,6 +267,7 @@ fn handle(text: &str, events: &UnboundedSender<Event>) -> bool {
             true
         }
         Some("sync") => {
+            alog!("stream: sync");
             let _ = events.send(Event::Sync);
             false
         }
@@ -246,7 +275,10 @@ fn handle(text: &str, events: &UnboundedSender<Event>) -> bool {
             // Unknown types and versions are ignored, so old apps survive new events.
             let event = &msg["event"];
             if event["type"] == "signal" && event["v"] == 1 {
-                let _ = events.send(Event::Signal);
+                let id = event["id"].as_str().or(msg["id"].as_str()).map(str::to_string);
+                let _ = events.send(Event::Signal(id));
+            } else {
+                alog!("stream: an event not for this version ({} v{}), ignored", event["type"].as_str().unwrap_or("?"), event["v"]);
             }
             false
         }

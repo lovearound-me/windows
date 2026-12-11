@@ -79,12 +79,19 @@ fn rebuild(app: &AppHandle) {
             .focused(false)
             .visible(false)
             .build();
-        let Ok(window) = built else { continue };
+        let window = match built {
+            Ok(window) => window,
+            Err(e) => {
+                alog!("overlay: the window for monitor {i} could not be made: {e}");
+                continue;
+            }
+        };
         let _ = window.set_position(PhysicalPosition::new(x, y));
         let _ = window.set_size(PhysicalSize::new(w, h));
         let _ = window.set_ignore_cursor_events(true);
         native::prepare(&window);
     }
+    alog!("overlay: {} monitor(s): {}", list.len(), list.iter().map(|(x, y, w, h)| format!("{w}x{h}@{x},{y}")).collect::<Vec<_>>().join(" "));
     *MONITORS.lock().unwrap() = list;
 }
 
@@ -99,6 +106,9 @@ fn overlays(app: &AppHandle) -> Vec<WebviewWindow> {
 pub fn play(app: &AppHandle, color: u32, emoji: Emoji, count: i64, calm: bool, sound: bool) {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let windows = overlays(app);
+    if windows.is_empty() {
+        alog!("overlay: no window to glow in");
+    }
     for (i, window) in windows.iter().enumerate() {
         native::show(window);
         let play = Play { color: format!("#{color:06X}"), emoji, count, calm, sound: sound && i == 0 };

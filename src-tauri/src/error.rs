@@ -69,6 +69,22 @@ impl Error {
     }
 }
 
+impl Error {
+    /// Why a sign-in did not finish, in words, for the sign-in screen's block.
+    pub fn sign_in_reason(&self) -> String {
+        match self {
+            Error::Firebase(code) if code == "BAD_CALLBACK" => tr!("Браузер вернул ссылку, но приложение её не приняло."),
+            Error::Network => tr!("Не было связи с сервером входа."),
+            Error::Firebase(code) if code.starts_with("TOO_MANY_ATTEMPTS") || code.starts_with("USER_DISABLED") => self.message(),
+            Error::Firebase(code) => {
+                tr!("Сервер входа не принял вход ({code}).", code = code.split(' ').next().unwrap_or(code))
+            }
+            Error::TooMany(_) => self.message(),
+            _ => tr!("Сервер входа не принял вход ({code}).", code = format!("{self:?}")),
+        }
+    }
+}
+
 /// What a 429 says, by how long the server asks to wait.
 pub fn too_many(retry_after: Option<u64>) -> String {
     match limits::wait(retry_after) {

@@ -5,7 +5,8 @@ popover, book, settings and glow, the same server and account. Tauri 2: Rust
 for everything the Mac app does in Swift, WebView2 pages for the views. The
 bundle id is `me.lovearound.windows`; links open through `lovearound://` (and the
 old `needed://`) as on the Mac. Data lives in
-`%APPDATA%\me.lovearound.windows` (`session.json`, `settings.json`): the own
+`%APPDATA%\me.lovearound.windows` (`session.json`, `settings.json`; the log is
+under `%LOCALAPPDATA%`, below): the own
 color and settings stay on this PC, as on the Mac; each contact's color is
 kept on the server with the contact, so every device shows the same one.
 
@@ -14,14 +15,36 @@ kept on the server with the contact, so every device shows the same one.
 As the [Mac app](https://github.com/lovearound-me/mac#readme) does, with Windows in place of macOS:
 
 - A left click on the heart in the tray opens the popover next to it; a
-  right click: pause, "Книга…", "Настройки…", "Проверить обновления…", quit.
+  right click: pause, "Книга…", "Настройки…", "Проверить обновления…",
+  "Сообщить о проблеме…", "Скопировать отчёт для поддержки", "Открыть папку
+  с логом", quit.
 - The overlay is one transparent, click-through, never-focused window per
   monitor, hidden from screen capture (`WDA_EXCLUDEFROMCAPTURE`).
 - "Тихо, когда что-то на весь экран" asks `SHQueryUserNotificationState`:
   a full-screen game or video, a presentation, or "busy" keep signals quiet.
-- A log for testers: `%APPDATA%\me.lovearound.windows\log.txt`, opened by
-  "Открыть папку с логом" in the tray menu and at the bottom of Settings.
-  Never holds a refresh, ID or device token.
+- A log for support: `%LOCALAPPDATA%\me.lovearound.windows\logs\log.txt`
+  (machine-local; Roaming never carries it), 512 KB, then `log.1.txt`; files
+  not written for 14 days are deleted at startup. Opened by "Открыть папку с
+  логом" in the tray menu and at the bottom of Settings. Each line: local time
+  with offset, pid, thread, message. It holds email and uid (support needs
+  them), never a refresh, ID or device token, an Authorization header, a
+  request or response body, a contact's name or more than 3 characters of an
+  invite code. 0.2.20 and older wrote it to `%APPDATA%`; the first start of a
+  newer one moves it over and deletes the old files.
+- No silent crashes: a panic is written to the log (place, thread,
+  backtrace) and to `logs\crashes.txt`, and the app starts itself again with
+  `--crashed`: only a window «Love Around неожиданно закрылся» (no single
+  instance, tray, updater or network), with the report for support and
+  «Запустить снова» — not after 3 crashes in 10 minutes. A failure before any
+  window can exist is a message box with the log's path. Errors in the pages
+  (`window.onerror`, unhandled rejections, failed commands) are logged.
+- The report for support: one file, `%TEMP%\me.lovearound.windows\LoveAround-YYYY-MM-DD-HHMM.txt`
+  (version, Windows, arch, locale, time, the account's uid and email, the
+  person's own words, then `log.1.txt` and `log.txt`), put on the clipboard
+  *as a file* (CF_HDROP), so Ctrl+V in Telegram or a mail attaches it.
+  «Написать в поддержку» copies it and opens @LoveAroundHelpBot. From the tray,
+  Settings, the sign-in screen when a sign-in did not finish, and the crash
+  window. Reports older than a day are deleted at startup.
 - "Запускать при входе в Windows": the Run key in HKCU (autostart plugin);
   on by default after the first launch.
 - Updates: hourly, `lovearound.me/download/windows/latest.json`, signed with
@@ -43,9 +66,10 @@ As the [Mac app](https://github.com/lovearound-me/mac#readme) does, with Windows
 | `tray.rs`, `ui.rs` | the tray icon and menu; the popover, book and settings windows |
 | `overlay.rs`, `presenting.rs` | the glow windows; full screen detection |
 | `updates.rs` | the updater |
-| `applog.rs` | `log.txt` in the data folder (≈256 KB, then `log.old.txt`): startup, sign-in steps, links, updates, tray, server errors, panics. No tokens |
+| `applog.rs` | `logs\log.txt` in `%LOCALAPPDATA%` (512 KB, then `log.1.txt`; 14 days): startup, sign-in, every API call, the stream, signals, contacts, devices, settings, updates, tray, windows, errors. No tokens, bodies or names |
+| `crash.rs`, `report.rs` | the panic hook, `--crashed` and its loop guard; the report for support and the clipboard as a file |
 | `main.rs` | commands the pages call, plugins, startup |
-| `ui/` | the pages: Preact + htm (vendored, no build step), `lib.js` shared |
+| `ui/` | the pages: Preact + htm (vendored, no build step), `lib.js` shared; `crash.html` and `report.html` for the crash window and «Сообщить о проблеме…» |
 
 ## Build
 
@@ -54,6 +78,9 @@ No Windows machine needed: `./build.sh` cross-builds in Docker
 `dist/LoveAroundSetup.exe`, its updater `.sig` and `LoveAround.version`.
 Without `TAURI_SIGNING_PRIVATE_KEY` in the environment it is a test build:
 no `.sig`, so it installs by hand but can't be published.
+The unit tests are not run in CI; they run on Linux in the build image with
+WebKitGTK added (`apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev
+librsvg2-dev`, then `cargo test` in `src-tauri`).
 `./publish.sh` makes them the GitHub release `v<version>` of this repository,
 with `latest.json` for the updater; lovearound.me/download/LoveAroundSetup.exe
 and /download/windows/latest.json redirect to the latest release. The version

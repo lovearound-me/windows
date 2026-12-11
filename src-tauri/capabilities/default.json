@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "The app's own pages call only its own commands and listen to its events.",
-  "windows": ["popover", "book", "settings", "overlay-*"],
+  "windows": ["popover", "book", "settings", "report", "crash", "overlay-*"],
   "permissions": ["core:event:default"]
 }

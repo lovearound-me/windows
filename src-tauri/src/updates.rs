@@ -35,6 +35,7 @@ pub fn watch(app: &AppHandle) {
 /// 15 minutes (`Model::signing_in`).
 async fn install_when_idle(app: &AppHandle) -> tauri_plugin_updater::Result<()> {
     let Some(update) = app.updater_builder().on_before_exit(|| alog!("update: the installer is started, this process ends")).build()?.check().await? else {
+        alog!("update: checked, nothing new");
         return Ok(());
     };
     alog!("update: {} found (this is {}), downloading", update.version, update.current_version);
@@ -60,6 +61,7 @@ async fn install_when_idle(app: &AppHandle) -> tauri_plugin_updater::Result<()> 
 /// "Проверить обновления…": says what it found, and installs on a yes.
 pub fn check_now(app: &AppHandle) {
     let app = app.clone();
+    alog!("update: checking by hand");
     tauri::async_runtime::spawn(async move {
         let found = match app.updater() {
             Ok(updater) => updater.check().await,
@@ -68,6 +70,7 @@ pub fn check_now(app: &AppHandle) {
         let dialog = app.dialog();
         match found {
             Ok(Some(update)) => {
+                alog!("update: {} found by hand (this is {})", update.version, update.current_version);
                 let yes = wait(
                     dialog
                         .message(tr!("Вышла версия {new}, у тебя {current}. Установить сейчас?", new = update.version, current = update.current_version))
@@ -75,6 +78,9 @@ pub fn check_now(app: &AppHandle) {
                         .buttons(MessageDialogButtons::OkCancelCustom(tr!("Установить"), tr!("Позже"))),
                 )
                 .await;
+                if !yes {
+                    alog!("update: {} put off", update.version);
+                }
                 if yes {
                     alog!("update: {} chosen by hand, installing", update.version);
                     match update.download_and_install(|_, _| {}, || {}).await {
@@ -93,6 +99,7 @@ pub fn check_now(app: &AppHandle) {
                 }
             }
             Ok(None) => {
+                alog!("update: checked by hand, this is the latest");
                 wait(dialog.message(tr!("У тебя последняя версия, {version}.", version = app.package_info().version)).title("Love Around")).await;
             }
             Err(e) => {

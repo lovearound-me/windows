@@ -174,6 +174,9 @@ impl Api {
     /// Retries once with a fresh token on 401.
     async fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Vec<u8>> {
         let method = reqwest::Method::from_bytes(method.as_bytes()).expect("method");
+        let started = std::time::Instant::now();
+        // Method, path, status, the server's code and the time taken; never a body or a token.
+        let ms = || started.elapsed().as_millis();
         for attempt in 0..2 {
             let token = self.auth.token(attempt > 0).await.inspect_err(|e| alog!("api: {method} /{path}: no token: {e:?}"))?;
             let mut req = self
@@ -184,26 +187,27 @@ impl Api {
             if let Some(body) = &body {
                 req = req.json(body);
             }
-            let resp = req.send().await.inspect_err(|e| alog!("api: {method} /{path}: no answer ({})", crate::auth::net_reason(e)))?;
+            let resp = req.send().await.inspect_err(|e| alog!("api: {method} /{path}: no answer ({}), {} ms", crate::auth::net_reason(e), ms()))?;
             let status = resp.status().as_u16();
             if status == 401 && attempt == 0 {
-                alog!("api: {method} /{path}: 401, again with a fresh token");
+                alog!("api: {method} /{path}: 401, again with a fresh token, {} ms", ms());
                 continue;
             }
             let retry_header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
-            let data = resp.bytes().await?.to_vec();
+            let data = resp.bytes().await.inspect_err(|e| alog!("api: {method} /{path}: {status}, the body broke off ({})", crate::auth::net_reason(e)))?.to_vec();
             if !(200..300).contains(&status) {
                 let json: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
                 if status == 429 {
-                    alog!("api: {method} /{path}: 429");
-                    return Err(Error::TooMany(limits::retry_after(&json, retry_header.as_deref())));
+                    let retry_after = limits::retry_after(&json, retry_header.as_deref());
+                    alog!("api: {method} /{path}: 429, retry after {retry_after:?} s, {} ms", ms());
+                    return Err(Error::TooMany(retry_after));
                 }
                 // `code` is for programs; `error` is the same in words and may change.
                 let said = json["code"].as_str().or(json["error"].as_str()).unwrap_or("");
-                alog!("api: {method} /{path}: {status} {said}");
+                alog!("api: {method} /{path}: {status} {said}, {} ms", ms());
                 return Err(Error::Status(status, said.to_string()));
             }
-            alog!("api: {method} /{path}: {status}");
+            alog!("api: {method} /{path}: {status}, {} ms", ms());
             return Ok(data);
         }
         Err(Error::Status(401, "unauthorized".into()))
@@ -211,7 +215,11 @@ impl Api {
 }
 
 fn decode<T: serde::de::DeserializeOwned>(data: Vec<u8>) -> Result<T> {
-    serde_json::from_slice(&data).map_err(|_| Error::Status(0, "bad response".into()))
+    // The error's place in the JSON, never the body itself.
+    serde_json::from_slice(&data).map_err(|e| {
+        alog!("api: an answer not understood: line {} column {} ({:?})", e.line(), e.column(), e.classify());
+        Error::Status(0, "bad response".into())
+    })
 }
 
 #[cfg(test)]
