@@ -9,13 +9,14 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
+use crate::anyone_wait::{self, AnyoneWait};
 use crate::api::{Api, Contact, Device};
 use crate::auth::Auth;
 use crate::error::{Error, Result};
 use crate::settings::{self, Settings, FOREVER};
 use crate::stream::{self, Cmd, Event};
 use crate::own_device::{self, OwnDevice};
-use crate::{config, limits, overlay, presenting, tray, ui};
+use crate::{config, overlay, presenting, tray, ui};
 
 /// The popover's screens. The book and the settings are windows of their own.
 #[derive(Clone, PartialEq, Serialize, serde::Deserialize)]
@@ -82,7 +83,11 @@ pub struct State {
     /// so it outlives the window closing.
     pub created_device: Option<(String, String)>,
     pub settings: Settings,
+    /// The hour between signals to anyone.
+    anyone: AnyoneWait,
     pub anyone_sending: bool,
+    /// Signed out while one is on its way: its answer is nobody's.
+    anyone_gen: u64,
     last_shown: Option<Instant>,
     pending_add: Option<String>,
     reorder_gen: u64,
@@ -122,10 +127,11 @@ impl State {
         palette_at(contact.color.unwrap_or(0))
     }
 
-    /// Whole minutes until the next signal to anyone, or None if it can go now.
-    fn anyone_wait(&self) -> Option<i64> {
-        let left = self.settings.anyone_sent_at? + 3_600_000 - now_ms();
-        (left > 0).then(|| (left + 59_999) / 60_000)
+    /// Changes the hour of signals to anyone and keeps it for the next start.
+    fn anyone(&mut self, f: impl FnOnce(&mut AnyoneWait, i64)) {
+        let now = anyone_wait::clock();
+        f(&mut self.anyone, now);
+        self.settings.anyone_sent_at = self.anyone.sent_at(now, now_ms());
     }
 }
 
@@ -145,8 +151,11 @@ struct Snapshot<'a> {
     waiting_for_browser: bool,
     offline: bool,
     created_device: Option<serde_json::Value>,
-    /// Without `device`: the account's uid stays out of the pages.
+    /// Without `device`: the account's uid stays out of the pages. With
+    /// `anyone_sent_at` by the clock as it is now, whatever it was set to since.
     settings: Settings,
+    /// When one last went to anyone from this PC, for "Улетело" (ms since the epoch).
+    anyone_flew_at: Option<i64>,
     /// This PC's id in «Устройства», so its card is «это устройство».
     own_device: Option<&'a str>,
     anyone_sending: bool,
@@ -210,6 +219,7 @@ impl Model {
             settings.save(&settings_file);
         }
         crate::i18n::set(&settings.language);
+        let anyone = AnyoneWait::saved(settings.anyone_sent_at, anyone_wait::clock(), now_ms());
         let (events_tx, mut events) = unbounded_channel();
         let stream = stream::spawn(auth.clone(), client.clone(), settings.takes_anyone(), events_tx);
 
@@ -242,7 +252,9 @@ impl Model {
                 offline_gen: 0,
                 created_device: None,
                 settings,
+                anyone,
                 anyone_sending: false,
+                anyone_gen: 0,
                 last_shown: None,
                 pending_add: None,
                 reorder_gen: 0,
@@ -259,6 +271,9 @@ impl Model {
                 match event {
                     Event::Online(up) => model.connection_changed(up),
                     Event::Signal(id) => model.receive(id.as_deref()),
+                    Event::Limits { seconds, opened_at } => {
+                        model.update(|s| s.anyone(|wait, now| wait.told(seconds, opened_at, now)));
+                    }
                     Event::AuthLost => model.sign_out_because("the stream's session can no longer be refreshed"),
                     Event::Sync => {
                         let model = model.clone();
@@ -299,7 +314,8 @@ impl Model {
         });
 
         // After sleep the old socket is likely dead: a timer that wakes up far
-        // later than it asked to means the PC was asleep.
+        // later than it asked to means the PC was asleep. The pages get the
+        // minutes as they are now, also when the clock was set back.
         let weak = Arc::downgrade(&model);
         tauri::async_runtime::spawn(async move {
             let mut last = chrono::Utc::now();
@@ -310,6 +326,9 @@ impl Model {
                 if (now - last).num_seconds() > 30 {
                     alog!("wake: the PC was asleep about {} s, the stream restarts", (now - last).num_seconds());
                     model.restart_stream();
+                }
+                if (now - last).num_seconds().abs() > 30 {
+                    model.update(|_| {});
                 }
                 last = now;
             }
@@ -358,6 +377,7 @@ impl Model {
     }
 
     fn snapshot_of(&self, s: &State) -> serde_json::Value {
+        let (now, wall) = (anyone_wait::clock(), now_ms());
         let snapshot = Snapshot {
             signed_in: s.signed_in,
             email: &s.email,
@@ -376,7 +396,8 @@ impl Model {
             waiting_for_browser: s.waiting_for_browser,
             offline: s.offline,
             created_device: s.created_device.as_ref().map(|(name, token)| serde_json::json!({ "name": name, "token": token })),
-            settings: Settings { device: None, ..s.settings.clone() },
+            settings: Settings { device: None, anyone_sent_at: s.anyone.sent_at(now, wall), ..s.settings.clone() },
+            anyone_flew_at: s.anyone.flew_at(now, wall),
             own_device: s.settings.device.as_ref().map(|d| d.id.as_str()),
             anyone_sending: s.anyone_sending,
             paused: s.is_paused(),
@@ -548,17 +569,19 @@ impl Model {
     /// server spends the hour on the try and accepts it even with nobody
     /// online, so "Улетело" is all the sender ever learns.
     pub fn send_to_anyone(self: &Arc<Self>) {
+        let started_at = anyone_wait::clock();
         let go = self.update(|s| {
-            if s.anyone_wait().is_some() || s.anyone_sending {
-                return false;
+            if s.anyone.waits(started_at) || s.anyone_sending {
+                return None;
             }
             s.anyone_sending = true;
-            true
+            s.anyone_gen += 1;
+            Some(s.anyone_gen)
         });
-        if !go {
+        let Some(gen) = go else {
             alog!("signal: to anyone: not now (one went this hour, or one is on its way)");
             return;
-        }
+        };
         alog!("signal: to anyone");
         let model = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -568,26 +591,38 @@ impl Model {
                 Err(e) => alog!("signal: to anyone: not sent: {e:?}"),
             }
             let calm = model.read(|s| s.settings.calm);
-            model.update(|s| s.anyone_sending = false);
+            // What `limits` said meanwhile is in `anyone` already; a failure
+            // leaves that as it is.
+            let own = model.update(|s| {
+                if s.anyone_gen != gen {
+                    return false;
+                }
+                s.anyone_sending = false;
+                match &result {
+                    Ok(()) => s.anyone(|wait, now| wait.accepted(started_at, now)),
+                    // Sent from another device this hour: the server says how
+                    // much of the hour is left.
+                    Err(e) if e.status() == 429 => {
+                        let retry_after = if let Error::TooMany(secs) = e { *secs } else { None };
+                        s.anyone(|wait, now| wait.refused(retry_after, now));
+                    }
+                    Err(_) => return true,
+                }
+                s.problem = None;
+                true
+            });
+            if !own {
+                return;
+            }
             match result {
                 Ok(()) => {
-                    model.update(|s| {
-                        s.settings.anyone_sent_at = Some(now_ms());
-                        s.problem = None;
-                    });
                     overlay::play(&model.app, STAR_COLOR, overlay::Emoji::Stars, settings::DEFAULT_EMOJI_COUNT, calm, false);
                 }
                 Err(e) if e.ends_session() => {
                     model.sign_out_because("a signal to anyone found the session ended");
                     model.update(|s| s.problem = Some(tr!("Нужно войти заново")));
                 }
-                // Sent from another device this hour: the server says how much
-                // of the hour is left (unknown: 58 minutes from now).
-                Err(e) if e.status() == 429 => model.update(|s| {
-                    let retry_after = if let Error::TooMany(secs) = e { secs } else { None };
-                    s.settings.anyone_sent_at = Some(limits::anyone_sent_at(now_ms(), retry_after));
-                    s.problem = None;
-                }),
+                Err(e) if e.status() == 429 => {}
                 Err(Error::Network) => model.update(|s| s.problem = Some(tr!("Не улетело, проверь интернет"))),
                 Err(e) => model.update(|s| s.problem = Some(e.message())),
             }
@@ -970,6 +1005,9 @@ impl Model {
         self.auth.sign_out();
         self.update(|s| {
             s.device_refused = false;
+            s.anyone_gen += 1;
+            s.anyone_sending = false;
+            s.anyone(|wait, _| *wait = AnyoneWait::default());
             s.offline_gen += 1;
             s.offline = false;
             s.online = false;
@@ -990,11 +1028,11 @@ impl Model {
         self.api.delete_me().await.inspect_err(|e| alog!("account: not deleted: {e:?}"))?;
         alog!("account: deleted");
         // Nothing of the old account carries over to the next one on this PC:
-        // not when it last sent, not a pause, not the hour of "Кому-нибудь".
+        // not when it last sent, not a pause (nor the hour of "Кому-нибудь":
+        // signing out clears it).
         self.update(|s| {
             s.settings.last_sent.clear();
             s.settings.paused_until = None;
-            s.settings.anyone_sent_at = None;
             // Gone with the account.
             s.settings.device = None;
         });

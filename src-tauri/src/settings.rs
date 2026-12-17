@@ -29,7 +29,8 @@ pub struct Settings {
     pub receive_here: bool,
     /// "Кружки в меню": each circle with its name under it, not only on hover.
     pub circle_names: bool,
-    /// When this PC last sent a signal to anyone (ms since the epoch): one an hour.
+    /// When the last signal to anyone went (ms since the epoch), by what is known of
+    /// the next: one an hour, from any device. The app counts by `anyone_wait.rs`.
     pub anyone_sent_at: Option<i64>,
     /// When each contact was last sent a signal from this PC, for "Недавние".
     pub last_sent: HashMap<String, i64>,

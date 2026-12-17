@@ -190,8 +190,9 @@ function CloseCircles({ model }) {
 }
 
 function caption(model, close, hovered, now) {
-  // "Улетело" only right after: later in the hour it would be stale.
-  const justSent = model.settings.anyoneSentAt != null && now - model.settings.anyoneSentAt < 120_000;
+  // "Улетело" only right after (later in the hour it would be stale), and only
+  // for one sent from this PC.
+  const justSent = model.anyoneFlewAt != null && now - model.anyoneFlewAt < 120_000;
   if (hovered === ANYONE || (hovered == null && model.sent == null && justSent)) {
     const wait = anyoneWait(model, now);
     const text = justSent ? tr('Улетело кому-то ♥') : wait != null ? tr('Кому-нибудь — через {n} мин', { n: wait }) : tr('Кому-нибудь на свете');

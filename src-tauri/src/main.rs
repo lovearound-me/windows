@@ -5,6 +5,7 @@
 mod applog;
 #[macro_use]
 mod i18n;
+mod anyone_wait;
 mod api;
 mod auth;
 mod config;

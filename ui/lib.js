@@ -78,14 +78,21 @@ export function useModel() {
   return model;
 }
 
-/// Redraws every `ms`, for what changes with time (the hour of "Кому-нибудь").
+/// The time, with a redraw every `ms` and on coming back to the window, for
+/// what changes with time (the hour of "Кому-нибудь"). Looked at anew on every
+/// redraw: the last tick's would be older than what just came (61 minutes).
 export function useNow(ms) {
-  const [now, setNow] = useState(Date.now());
+  const [, tick] = useState(0);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(timer);
+    const redraw = () => tick((n) => n + 1);
+    const timer = setInterval(redraw, ms);
+    addEventListener('focus', redraw);
+    return () => {
+      clearInterval(timer);
+      removeEventListener('focus', redraw);
+    };
   }, [ms]);
-  return now;
+  return Date.now();
 }
 
 const darkQuery = matchMedia('(prefers-color-scheme: dark)');

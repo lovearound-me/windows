@@ -75,6 +75,7 @@ As the [Mac app](https://github.com/lovearound-me/mac#readme) does, with Windows
 | `auth.rs`, `api.rs`, `stream.rs` | Firebase Auth over REST, the `/v1` client, `WS /v1/stream` — ports of the Swift files |
 | `model.rs` | the state (`AppModel.swift`); every change is sent whole to the pages as `state` |
 | `settings.rs` | what stays on this PC |
+| `anyone_wait.rs` | the hour between signals to anyone, whichever device sent the last one: from the socket (`limits`) and the answers to a send |
 | `tray.rs`, `ui.rs` | the tray icon and menu; the popover, book and settings windows |
 | `overlay.rs`, `presenting.rs` | the glow windows; full screen detection |
 | `updates.rs` | the updater |

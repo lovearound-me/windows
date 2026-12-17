@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::auth::Auth;
-use crate::{config, own_device};
+use crate::{anyone_wait, config, own_device};
 
 pub enum Cmd {
     Start,
@@ -30,6 +30,9 @@ pub enum Event {
     Sync,
     /// A signal, with the server's event id when it gave one.
     Signal(Option<String>),
+    /// `limits`: how long until the next signal to anyone, and when the socket
+    /// that says so was opened (`anyone_wait::clock`).
+    Limits { seconds: u64, opened_at: i64 },
     AuthLost,
     /// Before each connect: this PC's device id, made first if there is none
     /// yet; None for a plain socket.
@@ -165,6 +168,7 @@ async fn socket(
             None => format!("plain, anyone {}", *anyone),
         });
     }
+    let opened_at = anyone_wait::clock();
     let connect = tokio::time::timeout(Duration::from_secs(20), tokio_tungstenite::connect_async(req));
     let mut ws = tokio::select! {
         result = connect => match result {
@@ -207,7 +211,7 @@ async fn socket(
         tokio::select! {
             msg = ws.next() => match msg {
                 Some(Ok(Message::Text(text))) => {
-                    if handle(&text, events) {
+                    if handle(&text, opened_at, events) {
                         *backoff = 1.0;
                         ready = true;
                     }
@@ -257,7 +261,7 @@ fn command(cmd: Option<Cmd>, anyone: &mut bool) -> End {
 }
 
 /// True on "ready".
-fn handle(text: &str, events: &UnboundedSender<Event>) -> bool {
+fn handle(text: &str, opened_at: i64, events: &UnboundedSender<Event>) -> bool {
     let Ok(msg) = serde_json::from_str::<Value>(text) else { return false };
     match msg["type"].as_str() {
         Some("ready") => {
@@ -269,6 +273,16 @@ fn handle(text: &str, events: &UnboundedSender<Event>) -> bool {
         Some("sync") => {
             alog!("stream: sync");
             let _ = events.send(Event::Sync);
+            false
+        }
+        Some("limits") => {
+            match anyone_wait::limits_seconds(&msg) {
+                Some(seconds) => {
+                    alog!("stream: limits: the next signal to anyone in {seconds} s");
+                    let _ = events.send(Event::Limits { seconds, opened_at });
+                }
+                None => alog!("stream: limits without a time this version can read"),
+            }
             false
         }
         Some("event") => {
@@ -283,5 +297,21 @@ fn handle(text: &str, events: &UnboundedSender<Event>) -> bool {
             false
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_go_on_with_the_time_the_socket_opened() {
+        let (tx, mut rx) = unbounded_channel();
+        assert!(!handle(r#"{"type":"limits","anyone_in":3540}"#, 7, &tx));
+        assert!(matches!(rx.try_recv(), Ok(Event::Limits { seconds: 3540, opened_at: 7 })));
+        for bad in [r#"{"type":"limits"}"#, r#"{"type":"limits","anyone_in":-1}"#, r#"{"type":"limits","anyone_in":"0"}"#, r#"{"type":"later","anyone_in":0}"#] {
+            assert!(!handle(bad, 7, &tx));
+            assert!(rx.try_recv().is_err(), "{bad}");
+        }
     }
 }

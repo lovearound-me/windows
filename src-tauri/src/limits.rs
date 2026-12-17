@@ -30,16 +30,6 @@ pub fn retry_after(body: &Value, header: Option<&str>) -> Option<u64> {
         .or_else(|| header.and_then(|h| h.trim().parse().ok()))
 }
 
-/// When the last signal to anyone counts as sent, after one was refused with a
-/// 429 at `now_ms`: the hour ends `retry_after` from now. Unknown (sent from
-/// another device, at a time not known here): 58 minutes from now, as before.
-pub fn anyone_sent_at(now_ms: i64, retry_after: Option<u64>) -> i64 {
-    match retry_after {
-        Some(secs) => now_ms - (3600 - secs.min(3600) as i64) * 1000,
-        None => now_ms - 120_000,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,17 +56,5 @@ mod tests {
         assert_eq!(retry_after(&json!({ "retry_after": "soon" }), Some("Wed, 21 Oct 2026 07:28:00 GMT")), None);
         assert_eq!(retry_after(&json!({ "retry_after": -5 }), None), None);
         assert_eq!(retry_after(&json!({}), None), None);
-    }
-
-    #[test]
-    fn anyone_sent_at_makes_the_wait_exact() {
-        let now = 10_000_000_000;
-        // 600 s left of the hour: sent 3000 s ago.
-        assert_eq!(anyone_sent_at(now, Some(600)), now - 3_000_000);
-        assert_eq!(anyone_sent_at(now, Some(3600)), now);
-        // Never later than now.
-        assert_eq!(anyone_sent_at(now, Some(7200)), now);
-        assert_eq!(anyone_sent_at(now, Some(0)), now - 3_600_000);
-        assert_eq!(anyone_sent_at(now, None), now - 120_000);
     }
 }
