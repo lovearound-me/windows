@@ -181,8 +181,7 @@ const byName = (a, b) => a.label.localeCompare(b.label, LANG, { numeric: true, s
 export const closeContacts = (m) => m.contacts.filter((c) => c.close);
 
 /// Everyone else, the most recently signalled first, then by name.
-export function otherContacts(m) {
-  const last = m.settings.lastSent;
+export function otherContacts(m, last) {
   return m.contacts
     .filter((c) => !c.close)
     .sort((a, b) => (last[b.id] ?? 0) - (last[a.id] ?? 0) || byName(a, b));

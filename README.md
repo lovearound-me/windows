@@ -14,7 +14,10 @@ kept on the server with the contact, so every device shows the same one.
 
 As the [Mac app](https://github.com/lovearound-me/mac#readme) does, with Windows in place of macOS:
 
-- A left click on the heart in the tray opens the popover next to it; a
+- A left click on the heart in the tray opens the popover next to it. Below
+  the circles, all other contacts appear in order of last send, then by name.
+  The order stays put until the next opening. Long lists and search results
+  scroll above Love ID. A
   right click: pause, "Книга…", "Настройки…", "Проверить обновления…",
   "Сообщить о проблеме…", "Скопировать отчёт для поддержки", "Открыть папку
   с логом", quit.

@@ -1,7 +1,7 @@
 // The popover over the tray: who you are thinking of, in one click.
 import {
   html, render, useState, useEffect, useRef, invoke, useModel, useNow, useDark, useFit, quietBrowser, tr,
-  Icon, Avatar, Caption, SearchField, IconButton, LinkRow, Banner, InviteRow, ContactForm, INVITE_MESSAGE, Toast,
+  Icon, Avatar, Caption, SearchField, IconButton, Banner, InviteRow, ContactForm, INVITE_MESSAGE, Toast,
   closeContacts, otherContacts, contactsByName, colorFor, anyoneWait, peopleCount, firstLetter, contains, startDrag,
 } from './lib.js';
 
@@ -36,18 +36,22 @@ function Root() {
 
 function Main({ model }) {
   const [query, setQuery] = useState('');
-  // Each opening starts from an empty search.
+  // Sending updates the model immediately. Keep the row under the pointer.
+  const [lastSent, setLastSent] = useState(() => ({ ...model.settings.lastSent }));
+  const list = useRef();
   useEffect(() => {
-    const blur = () => setQuery('');
+    const blur = () => {
+      setQuery('');
+      setLastSent({ ...model.settings.lastSent });
+      if (list.current) list.current.scrollTop = 0;
+    };
     addEventListener('blur', blur);
     return () => removeEventListener('blur', blur);
-  }, []);
+  }, [model.settings.lastSent]);
 
   const q = query.trim();
-  const others = otherContacts(model);
-  // A short book fits whole; a long one shows the recent few.
-  const shown = others.length <= 5 ? others : others.slice(0, 4);
-  const found = q ? contactsByName(model).filter((c) => contains(c.label, q)) : [];
+  const others = otherContacts(model, lastSent);
+  const rows = q ? contactsByName(model).filter((c) => contains(c.label, q)) : others;
 
   return html`<div class="col" style="gap: 8px">
     <div class="row" style="gap: 2px">
@@ -82,18 +86,13 @@ function Main({ model }) {
         ${model.inviteUrl && html`<${ShareButton} model=${model} />`}`
       : html`
         <${SearchField} value=${query} onInput=${setQuery} placeholder=${tr('Найти — {people}', { people: peopleCount(model.contacts.length) })} />
-        ${q
-          ? html`<div class="col" style="gap: 2px">
-              ${found.map((c) => html`<${ContactRow} key=${c.id} model=${model} contact=${c} />`)}
-              ${found.length === 0 && html`<div class="muted center" style="padding: 14px 0">${tr('Никого с таким именем')}</div>`}
-            </div>`
-          : others.length > 0 && html`<div class="col" style="gap: 2px">
-              <div style="padding: 0 10px 2px"><${Caption}>${shown.length < others.length ? tr('Недавние') : tr('Остальные')}<//></div>
-              ${shown.map((c) => html`<${ContactRow} key=${c.id} model=${model} contact=${c} />`)}
-              ${shown.length < others.length && html`<div style="padding: 0 6px">
-                <${LinkRow} icon="book" title=${tr('Вся книга · {n}', { n: model.contacts.length })} onClick=${() => invoke('open_book', {})} />
-              </div>`}
-            </div>`}
+        ${(q || others.length > 0) && html`<div class="col" style="gap: 2px">
+          ${!q && html`<div style="padding: 0 10px 2px"><${Caption}>${tr('Остальные')}<//></div>`}
+          <div class="col contact-list" key=${q} ref=${list}>
+            ${rows.map((c) => html`<${ContactRow} key=${c.id} model=${model} contact=${c} />`)}
+            ${rows.length === 0 && html`<div class="muted center" style="padding: 14px 0">${tr('Никого с таким именем')}</div>`}
+          </div>
+        </div>`}
         <hr style="margin: 2px 0" />
         <${InviteRow} model=${model} />`}
 

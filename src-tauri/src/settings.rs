@@ -32,7 +32,7 @@ pub struct Settings {
     /// When the last signal to anyone went (ms since the epoch), by what is known of
     /// the next: one an hour, from any device. The app counts by `anyone_wait.rs`.
     pub anyone_sent_at: Option<i64>,
-    /// When each contact was last sent a signal from this PC, for "Недавние".
+    /// When each contact was last sent a signal from this PC, for sorting the list on opening.
     pub last_sent: HashMap<String, i64>,
     /// Ms since the epoch; `FOREVER` until resumed.
     pub paused_until: Option<i64>,

@@ -127,7 +127,9 @@ input[type=range]:disabled { opacity: .5; }
 
 /* ---- people ---- */
 .avatar { border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; background: var(--paper); flex: none; }
-.contact-row { display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 10px; border-radius: 11px; width: 100%; text-align: left; transition: background .2s; }
+/* Five rows and a glimpse of the sixth. */
+.contact-list { gap: 2px; max-height: 241px; overflow-y: auto; overflow-anchor: none; }
+.contact-row { flex-shrink: 0; display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 10px; border-radius: 11px; width: 100%; text-align: left; transition: background .2s; }
 .contact-row .name { font-size: 14.5px; font-weight: 500; }
 .contact-row .sent { font-size: 12.5px; font-weight: 600; }
 
