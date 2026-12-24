@@ -202,7 +202,6 @@ input[type=range]:disabled { opacity: .5; }
 .ok { color: var(--ok); }
 .pause-pill { align-self: flex-start; padding: 5px 12px; border-radius: 13px; font-size: 12.5px; background: var(--heart-soft); color: var(--heart-deep); }
 input.time { height: 28px; padding: 0 6px; border-radius: 7px; border: 1px solid var(--hairline); background: var(--input); color: var(--ink); font: inherit; font-size: 13px; }
-select.book { height: 28px; padding: 0 6px; border-radius: 7px; border: 1px solid var(--hairline); background: var(--input); color: var(--ink); font: inherit; font-size: 13px; }
 
 /* ---- the report for support and the crash window ---- */
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

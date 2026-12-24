@@ -370,17 +370,6 @@ function DeviceCard({ d, ownId, back, change, error, removing, setRemoving, remo
       </div>`);
     }
   }
-  if (parts.includes('book')) {
-    const value = Array.isArray(d.book) ? 'chosen' : d.book === 'close' ? 'close' : 'all';
-    rows.push(html`<div class="switch-row">
-      <span class="grow">${tr('Кто в списке')}</span>
-      <select class="book" value=${value} onChange=${(e) => e.target.value !== 'chosen' && change(d, { book: e.target.value })}>
-        <option value="all">${tr('все из книги')}</option>
-        <option value="close">${tr('близкие')}</option>
-        ${value === 'chosen' && html`<option value="chosen" disabled>${tr('выбранные на телефоне')}</option>`}
-      </select>
-    </div>`);
-  }
   const rename = () => { const v = nameText.trim(); if (v && v !== d.name) change(d, { name: v }); };
   const till = pausedTill(d);
   const footer = isTelegram(d) ? tr('Сообщением от бота') + '. ' + tr('В боте видна вся книга. Telegram у аккаунта один.')

@@ -29,7 +29,6 @@ export const isWatch = (d) => WATCHES.includes(d.kind);
 const receives = (d) => (d.capabilities || []).includes('receive');
 const sends = (d) => (d.capabilities || []).includes('send');
 const paired = (d) => Array.isArray(d.requested_capabilities);
-const may = (d, c) => !paired(d) || d.requested_capabilities.includes(c);
 
 const parsed = (iso) => {
   const at = iso ? new Date(iso) : null;
@@ -61,12 +60,11 @@ export function statusLine(d, { now = new Date(), hhmm, ago, ownId = null }) {
   return isComputer(d) ? { key: tr('ещё не подключался') } : d.link === 'phone' ? { key: tr('через телефон') } : { key: tr('ещё не подключался') };
 }
 
-/// The card's parts, in order: receive, who, book, does, name, token.
+/// The card's parts, in order: receive, who, does, name, token.
 export function sections(d) {
   if (kindInfo(d.kind).group === 'apps') return ['receive', 'who', 'name'];
   const out = [];
   if (d.link !== 'phone') out.push('who');
-  if (isWatch(d) || (d.about && may(d, 'send'))) out.push('book');
   out.push('does', 'name');
   if (!paired(d) && !isWatch(d) && d.link !== 'phone') out.push('token');
   return out;
